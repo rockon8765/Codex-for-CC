@@ -88,8 +88,10 @@ elseif ($Off -or $Cleanup) {
   [long]$bytes = 0
   $cleanupErrors = 0
   # 清理超過 14 天的舊逐字稿（日誌保留政策）。backlog：OFF-CLEANUP-RECURSIVE。
-  # ⚠️ 範圍刻意收窄：只看 super-mode-logs **頂層**（Get-ChildItem 不帶 -Recurse），且檔名必須
-  #    符合下面的白名單。子目錄（驗收證據常放那裡）與其他檔名一律不碰。
+  # ⚠️ 範圍刻意收窄：只看 super-mode-logs **頂層**，且檔名必須符合下面的白名單。子目錄（驗收
+  #    證據常放那裡）與其他檔名一律不碰。Get-ChildItem 明寫 -Depth 0 -Recurse:$false，不能只靠
+  #    「不寫 -Recurse」：同行程 & 進來時會繼承呼叫端的 $PSDefaultParameterValues，
+  #    Get-ChildItem:Recurse=$true 或 Get-ChildItem:Depth=<n> 都會讓列舉走進子目錄（2026-11-25）。
   # 白名單＝codex-consult／codex-exec 實際產生的檔名（macOS 版用同一條）：
   #   codex_consult_<yyyyMMdd>_<HHmmss>_<後綴>.txt
   #   codex_exec_<yyyyMMdd>_<HHmmss>_<後綴>.txt、codex_exec_<yyyyMMdd>_<HHmmss>_<後綴>_last.txt
@@ -108,7 +110,7 @@ elseif ($Off -or $Cleanup) {
     $listErr = $null
     try {
       # 列舉錯誤收進 -ErrorVariable 逐項回報，列得到的照樣清（不因單一錯誤放棄整批）。
-      $candidates = @(Get-ChildItem -LiteralPath $logDir -File -ErrorAction SilentlyContinue -ErrorVariable listErr |
+      $candidates = @(Get-ChildItem -LiteralPath $logDir -File -Depth 0 -Recurse:$false -ErrorAction SilentlyContinue -ErrorVariable listErr |
         Where-Object { ($_.Name -cmatch $transcriptRe) -and ($_.LastWriteTime -lt $cutoff) })
     }
     catch {

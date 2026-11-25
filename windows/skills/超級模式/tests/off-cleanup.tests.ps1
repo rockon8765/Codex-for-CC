@@ -78,7 +78,7 @@ $ErrorActionPreference = 'Stop'
 $WarningPreference = 'Stop'
 function Get-ChildItem {
   [CmdletBinding()]
-  param([string]$LiteralPath, [switch]$File)
+  param([string]$LiteralPath, [switch]$File, [switch]$Recurse, [uint32]$Depth)
   Write-Error "INJECTED enumeration failure for $LiteralPath"
 }
 & $env:OC_TARGET -Off
@@ -119,12 +119,31 @@ $ErrorActionPreference = 'Stop'
 $WarningPreference = 'Stop'
 function Get-ChildItem {
   [CmdletBinding()]
-  param([string]$LiteralPath, [switch]$File)
+  param([string]$LiteralPath, [switch]$File, [switch]$Recurse, [uint32]$Depth)
   Write-Error "INJECTED enumeration failure for $LiteralPath"
 }
 
 '@ + $cleanupCallSrc
 [System.IO.File]::WriteAllText($wrapperCleanupEnum, $wrapperCleanupEnumSrc, (New-Object System.Text.UTF8Encoding $true))
+
+# §17／§18：呼叫端的 $PSDefaultParameterValues 讓 Get-ChildItem 預設遞迴（同行程 & 才會繼承）。
+# OC_PDV=recurse ⇒ Get-ChildItem:Recurse=$true；OC_PDV=depth ⇒ Get-ChildItem:Depth=1（只寫
+# -Recurse:$false 擋不住這個）。OC_OP＝dry／cleanup／off。先印 PDV_PROBE=<n>：同一個預設下，
+# 不帶 -Recurse 的 Get-ChildItem 在 logdir 列到幾個檔 —— 用來證明注入真的生效，不是空測。
+$wrapperPdv = Join-Path $root "wrapper-pdv.ps1"
+$wrapperPdvSrc = @'
+if ($env:OC_PDV -eq 'depth') { $PSDefaultParameterValues['Get-ChildItem:Depth'] = 1 }
+else { $PSDefaultParameterValues['Get-ChildItem:Recurse'] = $true }
+$probeCount = @(Get-ChildItem -LiteralPath (Join-Path $env:USERPROFILE '.claude\super-mode-logs') -File).Count
+[Console]::Out.WriteLine("PDV_PROBE=$probeCount")
+if ($env:OC_OP -eq 'off') { & $env:OC_TARGET -Off }
+elseif ($env:OC_OP -eq 'dry') { & $env:OC_TARGET -Cleanup -DryRun }
+else { & $env:OC_TARGET -Cleanup }
+$rc = 0
+if ($null -ne $LASTEXITCODE) { $rc = $LASTEXITCODE }
+exit $rc
+'@
+[System.IO.File]::WriteAllText($wrapperPdv, $wrapperPdvSrc, (New-Object System.Text.UTF8Encoding $true))
 
 $probe = Join-Path $root "probe.ps1"
 [System.IO.File]::WriteAllText($probe, '$PSVersionTable.PSVersion.ToString(); $env:USERPROFILE',
@@ -506,11 +525,65 @@ try {
   Check "16 舊逐字稿仍在" (Test-Path -LiteralPath $oldLog16) $ctx
   Test-StateKept "16" $r $h16
 
+  # ═══ §17／§18 呼叫端的 $PSDefaultParameterValues 不得讓清理走進子目錄（2026-11-25）═══
+  # 「只清頂層」原本靠「不寫 -Recurse」保證；呼叫端若設了 Get-ChildItem 的預設參數，同行程 &
+  # 進來的受測腳本會繼承，列舉就走進 evidence\。三條路徑（-DryRun／-Cleanup／-Off）共用同一段列舉。
+  foreach ($pdv in @('recurse', 'depth')) {
+    $sec = if ($pdv -eq 'recurse') { "17" } else { "18" }
+    Write-Output ("§$sec 呼叫端預設 Get-ChildItem:" + $(if ($pdv -eq 'recurse') { 'Recurse=$true' } else { 'Depth=1' }) + "（同行程 &）⇒ 仍只清頂層")
+    $h = New-Home ("pdv-" + $pdv)
+    $l = Get-LogDir $h
+    $topName = 'codex_consult_20200101_000000_abcdef.txt'
+    $topName2 = 'codex_exec_20200101_000000_abcdef.txt'
+    $subKeep = @(
+      'evidence\codex_consult_20200101_000000_abcdef.txt',
+      'evidence\deeper\codex_exec_20200101_000000_abcdef_last.txt'
+    )
+    New-LogFile (Join-Path $l $topName) $OLD
+    foreach ($n in $subKeep) { New-LogFile (Join-Path $l $n) $OLD }
+    $env:OC_TARGET = $Sut
+    $env:OC_PDV = $pdv
+    try {
+      $env:OC_OP = 'dry'
+      $r = Start-Child $h ('-NoProfile -File "' + $wrapperPdv + '"')
+      $ctx = "exit=" + $r.Code + " out=" + $r.Out + " err=" + $r.Err
+      $probeN = if ($r.Out -match 'PDV_PROBE=([0-9]+)') { [int]$Matches[1] } else { -1 }
+      Check "$sec 注入生效：呼叫端自己的 Get-ChildItem 列到子目錄的檔" ($probeN -ge 2) $ctx
+      Check "$sec dry-run exit 0" ($r.Code -eq 0) $ctx
+      Check "$sec dry-run 只算頂層：matched=1 bytes=1" ($r.Out -match 'matched=1 bytes=1 ') $ctx
+
+      $env:OC_OP = 'cleanup'
+      $r = Start-Child $h ('-NoProfile -File "' + $wrapperPdv + '"')
+      $ctx = "exit=" + $r.Code + " out=" + $r.Out + " err=" + $r.Err
+      Check "$sec cleanup exit 0" ($r.Code -eq 0) $ctx
+      Check "$sec cleanup 報 deleted=1 bytes=1 failed=0" ($r.Out -match 'deleted=1 bytes=1 failed=0') $ctx
+      Check "$sec cleanup 刪頂層：$topName" (-not (Test-Path -LiteralPath (Join-Path $l $topName))) $ctx
+      foreach ($n in $subKeep) {
+        Check "$sec cleanup 留：$n" (Test-Path -LiteralPath (Join-Path $l $n)) "子目錄的檔被刪了"
+      }
+
+      New-LogFile (Join-Path $l $topName2) $OLD
+      $env:OC_OP = 'off'
+      $r = Start-Child $h ('-NoProfile -File "' + $wrapperPdv + '"')
+      $ctx = "exit=" + $r.Code + " out=" + $r.Out + " err=" + $r.Err
+      Check "$sec off exit 0" ($r.Code -eq 0) $ctx
+      Check "$sec off 刪頂層：$topName2" (-not (Test-Path -LiteralPath (Join-Path $l $topName2))) $ctx
+      foreach ($n in $subKeep) {
+        Check "$sec off 留：$n" (Test-Path -LiteralPath (Join-Path $l $n)) "子目錄的檔被刪了"
+      }
+    }
+    finally {
+      Remove-Item -LiteralPath Env:OC_TARGET -ErrorAction SilentlyContinue
+      Remove-Item -LiteralPath Env:OC_PDV -ErrorAction SilentlyContinue
+      Remove-Item -LiteralPath Env:OC_OP -ErrorAction SilentlyContinue
+    }
+  }
+
   # 案數守衛：只證明「沒少跑案」，不證明案子有牙齒（牙齒見檔頭 -Sut 用法）。
   # §0 3 + §1 (4+1+7+17+3+2+3=37) + §2 (4+4=8) + §3 (4+4=8) + §4 (4+1=5) + §5 (4+1=5) + §6 (4+3=7)
   # + §7 (4+7+3=14) + §8 (3+3+4+3=13) + §9 (7+3=10) + §10 (7+3=10) + §11 (5+3=8) + §12 3
-  # + §13 (3+3=6) + §14 (6×6+1=37) + §15 2 + §16 (2+3=5)
-  $expected = 181
+  # + §13 (3+3=6) + §14 (6×6+1=37) + §15 2 + §16 (2+3=5) + §17 (3+5+4=12) + §18 (3+5+4=12)
+  $expected = 205
   $ran = $script:pass + $script:fail
   Check "案數守衛：實跑 $expected 案" ($ran -eq $expected) ("實跑=" + $ran + " 期望=" + $expected)
 }
