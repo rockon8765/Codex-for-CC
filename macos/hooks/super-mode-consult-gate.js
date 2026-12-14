@@ -44,10 +44,6 @@ const FLAG_STALE_MS = 8 * 60 * 60 * 1000; // 旗標殘留自動解除門檻
 // 鑄證判準強制首行裁決；拒絕訊息不講的話，照訊息寫的簡報可能回 exit 43、整趟諮詢白跑。
 const VERDICT_HINT = "簡報結尾要明確要求 Codex 最終回覆第一行必須是 ALLOW: <理由> 或 BLOCK: <理由>，否則 exit 43、不鑄造憑證。";
 
-// 暫存根：os.tmpdir()($TMPDIR=/var/folders/...) 與 /tmp。norm() 已把 /private/tmp
-// 摺成 /tmp，因此同時涵蓋 Claude Code scratchpad(/private/tmp/claude-*) 與系統暫存。
-const TMP_ROOTS = [norm(os.tmpdir()), "/tmp"];
-
 const MUTATING_FILE_TOOLS = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
 // 會外發/排程/觸發遠端的內建工具（非 shell、非 MCP）→ 也要憑證。需同步 settings matcher。
 // ⚠ 這份清單只有在 settings 的 PreToolUse matcher 也列到該工具名時才會生效

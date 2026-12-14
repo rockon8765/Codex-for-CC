@@ -185,7 +185,43 @@ chk  "I3 rc=0"                        "$RC" "0"
 chkm "I4 stdout 帶 codex 輸出"         "$OUT" "stub stdout line" 1
 chkm "I5 印 exec OK"                   "$OUT" "exec OK -- transcript: " 1
 
-EXPECTED_CHECKS=43   # A4 + B5 + C3 + D5 + E4 + F4 + G6 + H7 + I5；只證明「沒少跑案」
+echo "§J 空簡報檢查：大簡報不得卡住、只有空白仍 exit 2（2026-12-15）"
+# 舊寫法 `[ -n "${p//[[:space:]]/}" ]` 在 bash 3.2（macOS 內建 /bin/bash）＋ UTF-8 locale 下是平方時間：
+# 19.5 KB 中文簡報實測 47 秒，還沒呼叫 codex 就卡住。codex-consult.sh 已在 2026-11-18 改成 case，exec 漏改。
+# ⚠️ 這一節要用 bash 3.2 跑才有牙齒：/bin/bash 是 3.x 就用它，否則退回 SUT_BASH（只驗語義，量不到耗時）。
+J_BASH="$SUT_BASH"
+case "$(/bin/bash -c 'echo "$BASH_VERSION"' 2>/dev/null)" in 3.*) J_BASH="/bin/bash" ;; esac
+echo "§J bash  = $("$J_BASH" --version | head -1)"
+big_brief="$root/big-brief.md"
+i=0
+while [ "$i" -lt 400 ]; do
+  printf -- '- 驗收條件 AC-%s：測試通過 / 行為符合 / lint 乾淨，完成後回報自審結論與驗證輸出。\n' "$i"
+  i=$((i+1))
+done > "$big_brief"
+big_size="$(wc -c < "$big_brief" | tr -d ' ')"
+chk  "J1 大簡報超過 30 KB（否則量不到平方成本）" "$([ "${big_size:-0}" -gt 30000 ] && echo yes || echo no)" "yes"
+safe_root || exit 2
+rm -rf "$logs"; : > "$root/trace"
+# perl alarm：20 秒內沒跑完就以 SIGALRM 收掉（rc 142）。修正後實測不到 1 秒。
+FAKE_TRACE="$root/trace" FAKE_LAST=write FAKE_EXIT=0 LC_ALL=en_US.UTF-8 \
+HOME="$root/home" PATH="$root/stub:$PATH" \
+  perl -e 'alarm 20; exec @ARGV' "$J_BASH" "$SUT" -d "$root/repo" -f "$big_brief" -q > "$root/o.txt" 2> "$root/e.txt"
+RC=$?
+OUT="$(cat "$root/o.txt")"
+chk  "J2 大簡報 20 秒內完成 rc=0"       "$RC" "0"
+chkm "J3 印 exec OK"                   "$OUT" "exec OK -- transcript: " 1
+chk  "J4 codex 恰跑一次"               "$(grep -c RAN "$root/trace" 2>/dev/null)" "1"
+printf ' \n\t\n\n' > "$root/blank.md"
+: > "$root/trace"
+FAKE_TRACE="$root/trace" FAKE_LAST=write FAKE_EXIT=0 HOME="$root/home" PATH="$root/stub:$PATH" \
+  "$J_BASH" "$SUT" -d "$root/repo" -f "$root/blank.md" -q > "$root/o.txt" 2> "$root/e.txt"
+RC=$?
+ERR="$(cat "$root/e.txt")"
+chk  "J5 只有空白的簡報 rc=2"           "$RC" "2"
+chkm "J6 訊息為 brief is empty"         "$ERR" "brief is empty" 1
+chk  "J7 不得呼叫 codex"               "$(grep -c RAN "$root/trace" 2>/dev/null)" "0"
+
+EXPECTED_CHECKS=50   # A4 + B5 + C3 + D5 + E4 + F4 + G6 + H7 + I5 + J7；只證明「沒少跑案」
 total=$((pass+fail))
 if [ "$total" -ne "$EXPECTED_CHECKS" ]; then
   fail=$((fail+1)); failed="$failed

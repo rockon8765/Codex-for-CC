@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # 超級模式 §3 dispatch: hand a task brief to Codex to execute (workspace-write).
-# After it returns, Claude MUST review: read _last.txt + git diff (NOT the full log).
+# After it returns, Claude MUST review (SKILL 核心規則第 6 條): _last.txt + git status (untracked and
+# staged files included) + the full change set. Read the full log only when that evidence is not enough.
 # Usage:
 #   codex-exec.sh -d <dir> -f <brief-file> [-q] [-o <out>] [-s <schema.json>]
 #   codex-exec.sh -d <dir> -p "<brief>"   (DEPRECATED stage 1: warns, still runs;
@@ -34,7 +35,13 @@ elif [ -n "$prompt" ]; then
   p="$prompt"
   echo "[DEPRECATED] -p/--prompt(inline) 將於未來版本改為錯誤。inline 簡報含 ; | & 等標點會被 consult-gate 的指令解析誤判成串接指令而擋下。請改用 -f <brief-file>：簡報寫進 scratchpad(gate 豁免路徑)再傳路徑。" >&2
 else echo "need -f <brief-file> (preferred) or -p (deprecated)" >&2; exit 2; fi
-[ -n "${p//[[:space:]]/}" ] || { echo "brief is empty" >&2; exit 2; }
+# ⚠️ 不用 `[ -n "${p//[[:space:]]/}" ]`：bash 3.2（macOS 內建的 /bin/bash）在 UTF-8 locale 下對含空白的
+#    大字串做樣式取代是平方時間——19.5 KB 中文簡報實測 47 秒，還沒呼叫 codex 就卡住（2026-12-15 實測；
+#    codex-consult.sh 同一段在 2026-11-18 已改）。case 的樣式比對是線性的，語義相同：只有空白＝空簡報。
+case "$p" in
+  *[![:space:]]*) ;;
+  *) echo "brief is empty" >&2; exit 2 ;;
+esac
 
 # -o：目標在呼叫 codex **之前**就驗（2026-11-18）。等派工跑完才發現寫不進去，worker 已經改完檔了。
 # 相對路徑以呼叫端的 cwd 解析（交付由本腳本做，不再交給 codex 配合 -C 解讀）。
@@ -208,7 +215,7 @@ if [ "$code" -eq 0 ]; then
     echo "EXEC_TRANSCRIPT_FAILED: codex 成功 (exit 0)，但逐字稿寫入失敗 -- $transcript_error transcript(可能不完整): $log ; last message: ${last_note}" >&2
     exit 46
   fi
-  # codex 成功但沒有本次的最終回覆 → 不得回報成功：主線收工後只讀它與 git diff，缺件等於沒有驗收材料。
+  # codex 成功但沒有本次的最終回覆 → 不得回報成功：它是主線收工審查的第一份輸入（SKILL 核心規則第 6 條），缺件等於少了驗收材料。
   if [ "$last_ok" -ne 1 ]; then
     stale_note=""
     if [ -n "$outfile" ]; then stale_note=" -o 目標 ${outfile} 沒有更新；裡面若有內容，是先前留下的。"; fi
