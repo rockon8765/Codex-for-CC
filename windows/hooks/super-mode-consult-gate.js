@@ -427,7 +427,10 @@ function decide(input, testOpts) {
       "~/.claude/skills/超級模式/scripts/codex-consult.ps1 -Dir <repo> -PromptFile <brief>(一律 -PromptFile) " +
       // 不能只寫「成功後重試」：BLOCK 也是合格回覆、也會鑄證（憑證是諮詢收據，hook 不讀裁決）。
       "③先讀諮詢回覆首行的裁決：ALLOW 才重試此動作；BLOCK 就停手、向使用者回報，不要重試(BLOCK 也會鑄造憑證——憑證是諮詢收據，不是動作授權)。" +
-      "若超級模式其實已結束，用 PowerShell 工具跑 scripts/super-mode.ps1 -Off 解除。" +
+      // 不直接叫人跑 -Off：旗標與憑證是全機單一檔，沒開超級模式的 session 照舊訊息關過別人的（backlog GATE-SCOPE-SHARED-STATE）。
+      "若你認為超級模式不該擋這個 session：先用 PowerShell 工具跑不帶參數的 scripts/super-mode.ps1 查狀態與 scope。" +
+      "只有這個 session 自己開的超級模式已經收尾，才跑 scripts/super-mode.ps1 -Off；" +
+      "不是這個 session 開的(scope 是別的專案，或你沒跑過 -On)就不要關——-Off 會清掉全機共用的旗標與憑證、中斷別的 session——改為向使用者回報。" +
       "（連續諮詢失敗 ≥2 次、或看到 CONSULT_UNAVAILABLE_QUOTA，請直接向使用者回報，勿再重試。）",
   };
   } catch (e) {
