@@ -19,7 +19,7 @@
 - **可被 agent 自己關掉**：`super-mode off` 在放行白名單內、會刪掉旗標與憑證（這是設計，gate 的 deny 訊息本身就這樣教）。
 - **不攔子程序副作用**：測試 runner（`npm test`／`pytest`）、以及某些 shell／MCP 寫法本來就會通過（一個惡意 repo 的測試腳本能以你的權限任意執行）。
 - **憑證是「諮詢收據」，不是「動作授權」，`BLOCK` 和 `ALLOW` 鑄造的是同一張收據。** 收據裡沒有裁決欄位，hook 也不讀，所以一次形式合格的 `BLOCK:` 回覆照樣解鎖 20 分鐘；「BLOCK 就不做」純靠 orchestrator 自律。拿不到 repo 路徑、又不在 `MCP_PATHLESS_ALLOW`／policy 白名單的 MCP 工具，即使有憑證仍會被拒。反過來，**外發型內建工具（`Artifact` 等）刻意不綁 repo，repo A 的憑證擋不住 repo B 的發佈動作**。
-- **consult 的「唯讀」只是 sandbox 設定，不保證整體唯讀或只存取你給的證據。** `--sandbox read-only` 只約束受沙箱保護的指令：命中使用者 execpolicy `decision="allow"` 的指令會在沙箱外執行（backlog [`EXECPOLICY-ALLOW-INHERIT`](docs/backlog.md#EXECPOLICY-ALLOW-INHERIT)）。帳號已連結的 connector MCP（Gmail／Google Drive／Calendar／Notion 等）會被註冊、工具目錄含寫入操作，且 `approval_policy=never`（[驗收紀錄](docs/ACCEPTANCE-capability-boundary-2026-09-14.md)）。讀碼推論（未 live 驗證）：標為唯讀的 MCP／app 工具，以及你設為 `approval_mode = "approve"` 或按過「永遠允許」的工具（後者可能改變狀態）可免核准執行；實際能力取決於你的 Codex 設定，skill 本身不限制（[`CONNECTOR-EXPOSURE`](docs/backlog.md#CONNECTOR-EXPOSURE)）。敏感資料請先去識別化。
+- **consult 的「唯讀」只是 sandbox 設定，不保證整體唯讀或只存取你給的證據。** `--sandbox read-only` 只約束受沙箱保護的指令：命中使用者 execpolicy `decision="allow"` 的指令會在沙箱外執行（backlog [`EXECPOLICY-ALLOW-INHERIT`](docs/backlog.md#EXECPOLICY-ALLOW-INHERIT)）。帳號已連結的 connector MCP（Gmail／Google Drive／Calendar／Notion 等）會被註冊、工具目錄含寫入操作（[驗收紀錄](docs/ACCEPTANCE-capability-boundary-2026-09-14.md)；那次驗收時 `codex exec` 還強制 `approval_policy=never`）。現在 `codex exec` 採用使用者設定的 approval、不再強制 `never`，wrapper 也不覆寫：Windows 維護機沒有設 `approval_policy`，有效值是 `on-request`，需要人類審核的請求會立即被拒。讀碼推論（未 live 驗證）：標為唯讀的 MCP／app 工具，以及你設為 `approval_mode = "approve"` 或按過「永遠允許」的工具（後者可能改變狀態）可免核准執行；實際能力取決於你的 Codex 設定，skill 本身不限制（[`CONNECTOR-EXPOSURE`](docs/backlog.md#CONNECTOR-EXPOSURE)）。敏感資料請先去識別化。
 
 真正的隔離必須來自 **OS 層 sandbox（WSL2／container／受限帳號）＋ Claude Code 自己的 permission 系統**——**這個 repo 不會幫你架這層**。若你要在**不可信的 repo** 或**多人環境**下用，先自行架好 OS 層隔離與嚴格 permission。
 
@@ -165,6 +165,7 @@ hook 在 `super-mode on` 之前不作用，安裝它不會影響一般 session�
 
 **兩平台共通**
 - **非 git 專案以子目錄派工，Codex 會漏載專案根的 AGENTS.md**：Codex 預設只認 `.git` 當 project root，找不到時只載入 cwd 的 AGENTS.md，外表看不出差別。在專案根放空檔 `.codex-project-root`，`codex-exec`／`codex-consult`（macOS 的 `-d`、Windows 的 `-Dir`）往上找到它就單次加 `-c project_root_markers=[".git",".codex-project-root"]`；`-C` 不變、不改 `~/.codex/config.toml`，成功摘要印出 cwd、預期的指示根與是否帶覆寫。限制：較近的巢狀 `.git`（例如 worktree，`.git` 是檔案或 gitdir 已失效也一樣）仍會先被當成根；Windows 的 `-Dir` 拒收含 `%`、`!`、`^` 的路徑（`Assert-CmdSafePath`）；含 `&` 的路徑可以用，但超級模式啟用時要在該目錄裡寫 `-Dir $PWD.ProviderPath`，否則 gate 把 `&` 當指令串接。摘要只是預期值，要確認真的載入得看非 ephemeral 執行的 rollout（consult 是 `--ephemeral`、不留 rollout）。測試與實測紀錄見 `project-root-marker.tests.{sh,ps1}` 與 commit `d6617b4`、`c07db4b`、`1e06b1e`。
+- **`-o` 輸出檔在 worker 啟動前就開檔**（Codex CLI 0.168.0 起）：`codex exec --output-last-message` 的目標檔在執行前就開啟並持有，路徑是 symlink、reparse point 或多重硬連結時直接失敗，worker 不會啟動。兩個平台的 `codex-exec` 都用它把最終回覆寫到 `~/.claude/super-mode-logs/codex_exec_<時間戳>_last.txt`，所以這個路徑不要做成連結。推論（未實測）：`~/.claude` 或 logs 目錄本身是 symlink／junction 的環境可能受影響。
 
 ## 這個 repo 有什麼
 
@@ -173,7 +174,8 @@ windows/  macos/        # 兩個平台版本：skills/超級模式/（SKILL.md�
                         #   settings.snippet.json、CLAUDE-global-rule.md（「Codex 討論夥伴」全域規則 snippet）
 linux/                  # 🧊 凍結快照（2026-10-14）
 docs/AI-INSTALL.md      # 安裝流程的唯一真相
-docs/                   # 現行參考：MIGRATION-*、verify-settings-scope、backlog（已知問題）；
+docs/                   # 現行參考：MIGRATION-*、verify-settings-scope、backlog（已知問題）、
+                        #   super-mode-maintainer-reference（gate 邊界完整枚舉等維護者細節）；
                         #   其餘（驗收、稽核、決策備忘、history/）是歷史紀錄
 tools/  tests/          # 安裝用的 probe 工具與跨平台共用測試
 CLAUDE.md  AGENTS.md    # AI 助手自動載入的轉接指引

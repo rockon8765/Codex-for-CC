@@ -7,76 +7,115 @@ description: 重型工程協作工作流的「明確開關」——spec-first �
 
 重型工程協作：Claude 規劃指揮 (orchestrator)、Codex CLI 執行 (worker)，全程以 md 規格當合約。
 
-> ⚠️ **consult-gate 的定位**：它是「諮詢紀律提醒」——幫你（合作的 Claude）動手前先諮詢、少漏流程，**不是安全邊界**。它 fail-open、可被 `-Off` 關掉、也不攔 test runner／某些 shell·MCP 的子程序副作用。要圍堵蓄意繞過或被 prompt-injection 挾持的 agent，得靠 OS sandbox + Claude permission，不是靠這道 gate。（2026-10-17 事實訂正：Claude Code 2.1.287 起 Claude Mods 預設開啟。使用者自裝、處理 `tool.check` 的 mod 可以把這道 gate（非 managed settings 的 PreToolUse hook）的拒絕改判為核准；`tool.call` 中介的 mod 若不呼叫 `next`，gate 根本不會被叫起。只有裝在 managed settings 的 hook 是最終決定。）（2026-10-17 事實訂正：「它 fail-open」在 Windows 有例外——Claude Code 2.1.299 起，沒有 Git Bash 的 Windows 上，這道 gate 的 hook 若無法啟動、逾時或以非預期退出碼結束（例如 node 不在 PATH、gate 檔不在），預設改為擋下呼叫。gate 程式內部的錯誤仍一律放行（exit 0）；有 Git Bash 時照舊 fail-open。見 backlog `CC-NOBASH-FAILCLOSED`。）
+> **consult-gate 的定位**：它是諮詢紀律提醒，幫合作的 Claude 動手前先諮詢、少漏流程；不是安全邊界。它可被 `-Off` 關掉，不攔 test runner 或 shell／MCP 的子程序副作用，使用者自裝的 mod 也能推翻或短路它。hook 內部出錯時放行（fail-open）；例外是沒有 Git Bash 的 Windows，hook 啟動失敗會擋下呼叫。要圍堵蓄意繞過或被 prompt injection 挾持的 agent，靠 OS sandbox 與 Claude permission。細節見 `references/orchestration.md` §3.5「先天限制」。
 
 **通過 §0 閘門後宣告一句：**
 > 「已進入超級模式 — 本次採 spec-first → 指揮 Codex → 里程碑回寫 md。」
 
 ## 0. 啟用閘門（先做 30 秒自評，不值得就退出）
-超級模式很燒 token，**只給大型工作用**。**啟動後第一件事先做這個 gate**：
-- ✅ 跨多 session、多檔案、要回測 / 交付、規格會反覆改、大規模重構 → 繼續：宣告進入，並跑 `scripts/super-mode.ps1 -On -Scope <專案根>`（開啟 consult-gate 強制；`-Scope` 讓 scope 外的 session（cwd 與啟動專案都在 scope 外）不受管，scope 外一般路徑的檔案工具寫入也不受管；`~/.claude` 內與安全關鍵檔不因 scope 外而豁免，細節見 orchestration §3.5「範圍」。旗標與憑證各為全機單一檔，兩個 session 同時開超級模式仍會互相覆寫。**建議都帶**。WSL/UNC 專案省略 `-Scope` 用全域強制）。
-- ❌ 單檔改動、一次性腳本、3 步內完成、純探索 / 問答 → 直接說「這個任務不需要超級模式，建議直接做」並退出，用一般模式。
+超級模式很燒 token，只給大型工作用。啟動後先自評：
+- ✅ 跨多 session、多檔案、要回測／交付、規格會反覆改、大規模重構 → 宣告進入，跑 `scripts/super-mode.ps1 -On -Scope <專案根>` 開啟 consult-gate。建議都帶 `-Scope`，scope 外的 session 才不受管；WSL／UNC 專案省略 `-Scope`、用全域強制（範圍細節見 orchestration §3.5「範圍」）。旗標與憑證各為全機單一檔，兩個 session 同時開超級模式會互相覆寫。
+- ❌ 單檔改動、一次性腳本、3 步內完成、純探索／問答 → 說「這個任務不需要超級模式，建議直接做」並退出。
 
-**續作與長時間工作：gate 可能已經無聲關閉。** 8 小時從 `-On` 起算、不看活動（旗標 mtime 只有 `-On` 會更新），工作中的 session 也一樣：滿 8 小時後，下一個進 hook 的動作（唯讀也算）會把旗標與憑證一起刪掉並放行，沒有任何提示。任何 session 跑 `-Off` 也會清掉這兩個檔，不必先開超級模式。所以續作、隔一段時間回來，或工作接近 8 小時時，先跑不帶參數的 `scripts/super-mode.ps1` 查狀態：顯示 OFF 就重跑 `-On -Scope <專案根>`（WSL/UNC 專案不帶 `-Scope`）再諮詢；顯示 ON 但 age 接近 8 小時，重跑同一條重置計時（不動憑證）。
+**與 UltraCode 的分辨**：超級模式省 Claude 額度（實作外包給 Codex）；UltraCode 換品質（派更多 Claude 子代理，更花 Claude）。兩者獨立、互不觸發：大量實作只想省額度 → 只開超級模式；只要更嚴謹的分析或審查 → 只開 UltraCode；又大又要嚴謹 → 都開（分工見 §5）；小事 → 都不開。
 
-**與 UltraCode 的分辨（別搞錯旋鈕）**：超級模式換的是「**省 Claude 額度**」（把實作外包給 Codex）；UltraCode 換的是「**品質**」（派更多 Claude 子代理，反而**更花** Claude）。兩者獨立、互不觸發：
-- 只想省額度做大量實作 → 開超級模式、**別**開 UltraCode（UltraCode 會加速燒 Claude）。
-- 只想更嚴謹的分析 / 審查、沒有大量實作 → 開 UltraCode、別開超級模式。
-- 又大又要嚴謹 → 兩個都開（見 §5：子代理只做唯讀分析、只有主線能派 Codex）。
-- 小事 / 問答 → 兩個都別開。
+**續作、對話壓縮之後、或工作接近 8 小時**：先重新呼叫本 skill 還原全文（壓縮後只保留本檔開頭，長 session 可能整份都不在），再跑不帶參數的 `scripts/super-mode.ps1` 查 gate 狀態。gate 可能已經無聲關閉：旗標滿 8 小時（從 `-On` 起算、不看活動）後，下一個進 hook 的動作（唯讀也算）會把旗標與憑證一起刪掉並放行，沒有提示；任何 session 跑 `-Off` 也會清掉這兩個檔。顯示 OFF → 重跑 `-On -Scope <專案根>`（WSL／UNC 專案不帶 `-Scope`）再諮詢；顯示 ON 但 age 接近 8 小時 → 重跑同一條重置計時（不動憑證）。
 
-> **成本註記**：UltraCode 相對「不開」仍然更花 Claude（子代理都是 Claude），這點不變。但**單價隨 session 模型而定**、不同模型可能差一倍以上——換模型時別假設「新的＝更貴」，要查當時的牌價再判斷。另：**`Workflow`／ultracode 能不能用看 Dynamic workflows 開關，不看 effort 上限（Claude Code 2.1.284 起）**——`/config` 關掉 Dynamic workflows（Pro 要先在這裡打開）、`"disableWorkflows": true`（含 managed settings）或 `CLAUDE_CODE_DISABLE_WORKFLOWS=1` 任一成立就失效；模型不支援 `xhigh` 時 ultracode 開關也不可用；Claude Code 2.1.284 起 ultracode 是 `/effort` 裡的獨立開關，effort 上限（含 `maxEffortLevel`）只壓等級、不關 ultracode（只有 2.1.267–2.1.283 是 `maxEffortLevel` 設在 `xhigh` 以下就讓 ultracode 不可用，用這段版本時要先確認這個上限；官方只說 ultracode 不可用，「`Workflow` 不可用」一語沒有官方出處）。常用開法：session 層 `/effort ultracode`（`/effort ultracode off` 關，不改 effort 等級），或**只對單一任務**在自己輸入的 prompt 帶 `ultracode` 關鍵字（或直接要求用 workflow）；另有 `claude --effort ultracode`（同時設 `xhigh`）與 settings 的 `"ultracode": true`。關鍵字在哪些輸入不觸發、怎麼關掉，見官方 workflows 頁（https://code.claude.com/docs/en/workflows）。要靠它派多代理之前，先確認當下 session 真的有 `Workflow` 工具。
+**全文還原前只做唯讀核對與查 gate 狀態。** 壓縮後看得到的只有本檔開頭，下列規則在後面的章節：實作要有使用者確認過的 spec（§1）；派工只給共用規範與自足簡報，不給指揮層（§2）；送出簡報前先做資料最小化與去識別化（§3.5）；官方 codex plugin 的禁用項在 §5；Codex 失敗時照「Codex 失敗時」處理，不自行降級。
 
-## 1. Spec-first — 沒有 spec 不准寫實作
+## 核心規則（hook 不替你守，只靠自律）
+gate 只檢查諮詢憑證的時效與 repo 綁定：它不讀裁決、不驗證使用者授權、不分辨誰在寫檔，也看不到 matcher 沒列到的工具。所以下列規則靠你遵守，不因 gate 放行而失效：
+
+1. **不可逆動作前先諮詢**（commit／push／deploy／刪除；不確定算不算不可逆 → 先問）。節奏與簡報見 §3.5。
+2. **Codex 回 `BLOCK` 就不做，並回報使用者。** 憑證是諮詢收據、不是動作授權：`BLOCK:` 一樣會鑄造憑證並解鎖 20 分鐘。首行不合格式也視為 BLOCK（§3.5）。
+3. **攔不到不等於允許。** matcher 沒列到的內建工具（例如跨 session 外發的 `SendMessage`）與已放行程序內部衍生的動作（test runner 的子程序、shell／MCP 自己再呼叫的東西）不會進 hook；會改變狀態就照第 1 條先諮詢。
+4. **每一步只有一個 worker pool 寫檔。** 預設 Codex 寫程式；Claude 的 Workflow agents 與子代理只做不寫檔的研究、規劃、審查（§5）。
+5. **子代理不呼叫 Codex。** Workflow／subagent 不跑 `codex-consult.ps1`／`codex-exec.ps1`；被 gate 擋下時回報主線就停手，由主線統一諮詢與派工，也不自行關模式或改白名單。子代理要跑 build／verify 同樣交給主線。
+6. **Codex 交回後一定 review**（正確性／符合 spec／安全），不合格退回重做。先核對 worker 最終回覆（`_last.txt`）、`git status`（含未追蹤與已 staged 的檔）與完整變更集合，再逐條驗收 AC；驗收證據不足時補讀相關檔案或逐字稿。`codex-exec` 回非零碼（特別是 exit 46）時結果不明，worker 可能已經改檔：先核對上述狀態與外部狀態，不自動重派。派工失敗就退回重派或回報使用者；未經使用者同意，Claude 不接手實作。
+
+## 續行規則
+在已授權範圍內持續完成可獨立進行的工作，直到驗收與回寫完成。背景執行中（consult 逾時轉背景、exec 派工）不重派、不宣告完成，等完成通知。遇到 BLOCK、必要授權缺失或執行結果不明時，依例外程序處理：BLOCK 與授權缺失 → 回報使用者；結果不明 → 核心規則第 6 條；被 gate 擋下 → 下方「被擋時」。
+
+## 指令速查
+用 PowerShell 工具直接呼叫腳本（不要用 Bash 包 `powershell -Command`）。簡報用 Write 工具寫進 scratchpad，再以 `-PromptFile` 傳入（inline `-Prompt` 已 deprecated）。`-Dir` 給專案根的絕對路徑，與 `-Scope` 同一根。鑄憑證的諮詢，簡報結尾要求最終回覆第一行是 `ALLOW: <理由>` 或 `BLOCK: <理由>`。
+
+| 目的 | 指令（`scripts/` 底下） | 怎麼跑 |
+|---|---|---|
+| 開啟／重置 8 小時計時 | `super-mode.ps1 -On -Scope <專案根>` | 前景 |
+| 查 gate 狀態 | `super-mode.ps1` | 前景 |
+| 關閉（清旗標、憑證與舊逐字稿） | `super-mode.ps1 -Off` | 前景；先看「收尾」 |
+| 只清舊逐字稿 | `super-mode.ps1 -Cleanup [-DryRun]` | 前景 |
+| 里程碑或不可逆動作前諮詢 | `codex-consult.ps1 -Dir <repo> -PromptFile <brief>` | 前景，`timeout` 360000ms；逾時通常自動轉背景，等通知（例外見 §3） |
+| 討論（不鑄憑證） | 同上，加 `-NoCredential` | 同上 |
+| 派工（要先有憑證） | `codex-exec.ps1 -Dir <repo> -PromptFile <brief> -Quiet` | `run_in_background: true` |
+| 派工前檢查 Codex | `codex-check.ps1` | 前景，`timeout` 360000ms |
+
+## 被擋時
+先照 hook 的拒絕訊息做，它會給出當下該跑的指令。下列情況照訊息做會繞圈或被誤導，改查 `references/orchestration.md` §3.5「復原表」：
+- 諮詢或派工指令自己被擋（參數或 `-Dir` 路徑含 `& ; | < >`、反引號或 `$(`）。
+- 檔案工具的路徑被判為可疑，或被說成「另一個專案」（含 `.`／`..` 段、非絕對路徑、無法正規化）。
+- MCP 工具有憑證仍被拒：停止重試並回報使用者；拒絕訊息提到的「關模式或加白名單」不是授權。
+- 剛諮詢過卻被擋，或 gate 突然不見（旗標與憑證被別的 session 覆蓋、滿 8 小時自動解除、收尾動作後憑證最多只剩 3 分鐘）。
+
+## 細節在 `references/orchestration.md`
+用到才讀：§2 AGENTS.md 生成與載入註記；§3 派工簡報範本、codex-check 判讀、逾時細節；§3.5 諮詢簡報範本、權限界線、gate 規則與復原表；§5 Ultracode 分工、審查分級、模型與 effort；§5.1 官方 codex plugin 的審查指令。第一次派工前必讀 §2 與 §3。
+
+## 1. Spec-first — 沒有 spec 不寫實作
 1. 先找現有 spec：`docs/**/specs/*.md`、`*-design.md`、`*-plan.md`，找到就當真相來源。
-2. 沒有就用內建 `Plan` subagent（或直接手寫）產一份（原引的 ECC／superpowers 規劃工具已在本機卸載）：目標與非目標、任務拆解（可獨立交付步驟 + 依賴 DAG）、每步驗收條件、風險與未決。
-3. **取得使用者確認後**才進入執行。遵守專案 CLAUDE.md 既有慣例（版本標頭、commit 格式）。
+2. 沒有就用內建 `Plan` subagent（或直接手寫）產一份：目標與非目標、任務拆解（可獨立交付步驟＋依賴 DAG）、每步驗收條件、風險與未決。
+3. 取得使用者確認後才進入執行。遵守專案 CLAUDE.md 既有慣例（版本標頭、commit 格式）。
 
 ## 2. 兩層分離 — 哪些給 Codex
 | 層 | 內容 | 給 Codex? |
 |---|---|:--:|
 | 指揮層（只 Claude） | 本流程、如何規劃、如何命令 Codex、如何審查 | ❌ |
 | 共用規範層（雙方） | coding style、commit 格式、測試要求、領域知識、驗收標準 | ✅ |
-- **永遠別**把指揮層或整包 skill 倒給 Codex（它會以為自己要去指揮另一個 Codex）。
-- 同步 = 單向生成 repo 根目錄的 `AGENTS.md`（只放精選共用規範，不是整包 skill）；第一次派工時才生成。範本見 `references/orchestration.md`。**無 `CLAUDE.md` 的 repo（或 Project instructions 設為 `claude-md-and-agents-md` 時）要注意：Claude Code 也可能把這份 AGENTS.md 當專案指示載入給 orchestrator 自己**——生成前先讀 orchestration.md §2 開頭的載入註記。（要點：Claude Code 2.1.277（2026-09-18）起，在支援 AGENTS.md 載入的 session 中，若工作目錄及其上層都沒有 `CLAUDE.md`／`.claude/CLAUDE.md`／`CLAUDE.local.md`，預設會在 session 開始載入每一層的 `AGENTS.md`（也含 `.claude/AGENTS.md`）作為專案指示，使用者層的 `~/.claude/CLAUDE.md` 不算這項檢查；worker 的「不得做架構決策」等限制因此也會被 orchestrator 讀到，workspace-write worker 也能改寫這個檔。這是指示載入方向改變的影響，尚未 live 重現；見[官方文件](https://code.claude.com/docs/en/memory#agents-md)與 backlog [`CC-AGENTS-MD`](https://github.com/rockon8765/Codex-for-CC/blob/main/docs/backlog.md#CC-AGENTS-MD)。）
+- 不要把指揮層或整包 skill 倒給 Codex：它會以為自己要去指揮另一個 Codex。
+- 同步＝第一次派工時單向生成 repo 根目錄的 `AGENTS.md`，只放精選共用規範。repo 沒有 `CLAUDE.md`（或 Project instructions 設為 `claude-md-and-agents-md`）時，Claude Code 也可能把這份 AGENTS.md 當專案指示載入給 orchestrator 自己（條件見載入註記）；生成前先讀 orchestration §2 的載入註記與範本。
 
 ## 3. 指揮 Codex CLI（執行層）
-- **逾時與長跑（重要）**：`codex-consult.ps1` / `codex-check.ps1` 前景跑，工具 `timeout` 設 **360000ms（6 分鐘）**。consult 時間依 Codex 端模型與 effort 差很多（實測 1.4–37.0 分鐘：`high` 多在 8 分鐘內，`ultra`／`xhigh` 常超過 8 分鐘，細分見下方括號），6 分鐘可能不夠——超過 timeout 時工具會自動轉背景、完成後通知，照常等通知即可；**進行中的逐字稿是 0 bytes 屬正常**（stdout 只承載最終回覆），勿以空檔判失敗。是否改成一律背景跑＝提案 E13，未裁決、目前未採用（見 [backlog](https://github.com/rockon8765/Codex-for-CC/blob/main/docs/backlog.md)）。（實測細分（2026-10-17）：依逐字稿 stderr header 與「檔名時間戳→檔案 mtime」重算：超過 8 分鐘的樣本是 2026-09-01～09-04 的 gpt-5.6-sol／`ultra`（25 次，8.2–37.0 分鐘）與 09-05 的 gpt-6-astra／`xhigh`（2 次，14.6–19.0 分鐘），另有 09-06 一次 gpt-6-astra／`ultra` 9.2 分鐘；gpt-6-astra／`high` 在 09-09～09-30 的 12 次是 1.4–5.8 分鐘；gpt-6.1-sol／`high` 在 10-11～10-12 的 5 次是 3.4–7.2 分鐘；gpt-6.1-sol／`ultra` 在 10-12～10-15 的 12 次是 4.0–15.1 分鐘。「超時自動轉背景」也有例外：Claude Code 2.1.285 起背景 Bash／PowerShell 指令有時限——預設 30 分鐘，或 `run_in_background` 時帶的 timeout（最多 2 小時）；前景逾時才轉入背景的指令從轉入起算；以文字 prompt 執行的 `-p` 兩者預設都是 10 分鐘；環境變數只能調高。這個時限在 2.1.285–2.1.287 套用所有 session，2.1.288 起只套 unattended session（`-p`、Agent SDK、CI、cloud），terminal、Desktop app、VS Code 不受此限；設了 `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` 時，逾時直接停、不轉背景；前景子代理裡轉入背景的指令，會在該子代理結束時一併停掉。另外 2.1.300 起，Claude Code 退出時會要求背景指令停止，1.5 秒後仍在跑就強殺。）`codex-exec.ps1` 派工一律 **`run_in_background: true`**（重任務常超過工具 10 分鐘上限，跑完會自動通知）。逐字輸出與最終回覆自動落地 `~/.claude/super-mode-logs/`。
-- **派工前先確認 Codex 版本與能力面**：跑 `scripts/codex-check.ps1`。**「有新版」是中性情報、不是更新指令**——更新屬選擇性系統變更、可能造成參數/外掛/行為漂移 → **先問使用者**。漂移警示屬提醒非閘門（姿態 A）。快取與 `-Force`／`-UpdateBaseline` 的判讀見 `references/orchestration.md` §3；各平台實作狀態見 [README「功能差距」](https://github.com/rockon8765/Codex-for-CC/blob/main/README.md#功能差距各平台實作狀態)。
-- **派工也要先諮詢**：`codex-exec.ps1` 是 workspace-write 執行者，會實際改檔 → gate 不會無條件放行，派工前必須有 20 分鐘內憑證（先做 §3.5 諮詢）。每步產一份**自足**任務簡報，**用 Write 工具寫進 scratchpad**，再用 PowerShell 工具跑 `scripts/codex-exec.ps1 -Dir <repo> -PromptFile <brief> -Quiet`。**第一次派工前必讀 `references/orchestration.md` §2（生成 AGENTS.md）與 §3（簡報格式與自驗合約）**——簡報少了驗收條件或輸出合約，Codex 交回的東西就無法機器驗收。
-- Codex 交回後 **Claude 一定要 review**（正確性 / 符合 spec / 安全），不合格退回重做，別照單全收。**收工後只讀 `_last.txt`（最終回覆）＋ `git diff`**；逐字稿 log 只在退回重做 / 除錯時抽段讀（省 Claude context）。審查依 orchestration.md §5 分級：預設單線 diff，安全敏感 / 架構才開三鏡頭。`codex-exec` 回非零碼（特別是 exit 46）時結果不明——worker 可能已經改檔；一律先核對 `_last.txt`、`git status`／`git diff` 與外部狀態，不要自動重派。確認狀態後，Codex 派工失敗再退回重派或回報使用者；Claude 不得未經使用者同意接手實作（額度耗盡 runbook 的一般化；改寫自 [openai/codex-plugin-cc](https://github.com/openai/codex-plugin-cc) `codex-result-handling` skill 對 `codex:codex-rescue` 的規則，v1.0.5（v1.0.6 相同），Apache-2.0，已修改，見 [`NOTICE`](https://github.com/rockon8765/Codex-for-CC/blob/main/NOTICE) 與 [`THIRD_PARTY_NOTICES.md`](https://github.com/rockon8765/Codex-for-CC/blob/main/THIRD_PARTY_NOTICES.md)）。
+- **逾時與長跑**：`codex-consult.ps1`／`codex-check.ps1` 前景跑，工具 `timeout` 設 360000ms（6 分鐘）。consult 耗時依 Codex 端模型與 effort 而定，`ultra` 下通常超過 6 分鐘；超過時工具自動轉背景、完成後通知，照續行規則等通知。進行中的逐字稿是 0 bytes 屬正常（stdout 只承載最終回覆），不要以空檔判失敗。不會自動轉背景的情況（`--bare`、`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`）與 unattended session 的背景時限見 orchestration §3「逾時與長跑」。`codex-exec.ps1` 派工用 `run_in_background: true`（重任務常超過工具 10 分鐘上限）。逐字稿與最終回覆落地 `~/.claude/super-mode-logs/`。
+- **派工前確認 Codex 版本與能力面**：跑 `scripts/codex-check.ps1`。「有新版」是情報、不是更新指令：更新可能造成參數、外掛或行為漂移，先問使用者。漂移警示是提醒、不是閘門。快取與 `-Force`／`-UpdateBaseline` 的判讀見 orchestration §3。
+- **派工也要憑證**：`codex-exec.ps1` 是 workspace-write 執行者，gate 不會無條件放行，派工前要有 20 分鐘內的憑證（先做 §3.5 諮詢）。每步產一份自足的任務簡報；少了驗收條件或輸出合約，交回的東西無法機器驗收（格式見 orchestration §3）。
+- **交回後的審查**照核心規則第 6 條。分級見 orchestration §5：預設單線審查，安全敏感或架構層變更才開三鏡頭。逐字稿只在驗收證據不足、退回重做或除錯時抽段讀。
 
-## 3.5 諮詢節奏（advice gate，鐵則）
-**預設：每個里程碑諮詢一次 `scripts/codex-consult.ps1`；另在任何不可逆動作（commit / push / deploy / 刪除）前諮詢一次。里程碑內的例行判斷（要不要退回、diff 疑點、下一步順序）不需逐一諮詢——併入下一次里程碑諮詢一起批次問。** 這是諮詢節奏，不是憑證期限：gate 的憑證是與里程碑無關的 20 分鐘硬限（收尾動作放行後再降為 3 分鐘，見本節末段與 orchestration.md），`codex-exec` 派工也不會延長它，所以長派工後的回寫或同里程碑的下一步可能要再諮詢一次。里程碑收尾的回寫排在 commit 前那次諮詢之後，就不必為它多問一次；中途可能逾時的，把待決問題併進同一份簡報。
-- 例外（可不問）：純閒聊、純狀態回報、純唯讀探索（Read / Grep / ls）、里程碑內例行判斷。
-- **不可逆動作前一律先問**；不確定是不是不可逆 → 先問。諮詢回覆以首行裁決（格式 `^(ALLOW|BLOCK)\s*:` 開頭——**大小寫敏感**，動詞與冒號之間**允許空白**，例如 `ALLOW :` 也算；以實作為準，拒絕 `ALLOW :` 才是錯誤方向的失敗）；BLOCK 就不做並回報使用者；首行不合格式 → 視為 BLOCK，重問一次取得合法首行後才可執行。**2026-08-18 起 `codex-consult` 會擋掉「codex 進程 exit 0 但回覆空白／過短／首行不是裁決格式」的情況**（exit 43、不鑄造憑證，**既有憑證不動**；判準在 Windows／macOS 共用的 `lib/consult-answer.js`）。⚠️ 它只擋「**沒取得足量且形式合格的輸出**」——**不**保證諮詢真的發生過（真諮詢也可能只回短答），**不**判斷答得對不對，也**不**強制上面那條 BLOCK 規則：憑證是**諮詢收據不是動作授權**，gate hook 只看憑證的 mtime 與 repo 綁定、**不讀裁決**，所以 `BLOCK:` 一樣會鑄造憑證並解鎖 20 分鐘。**「BLOCK 就不做」仍然只靠你自己遵守。** 兩個模式有各自的門檻：**討論模式（`-NoCredential`）只要求非空**，不套字數與裁決門檻；**`-SchemaFile` 模式只要求「原始輸出是 strict JSON」**——合法的短 JSON（例如 `{"ok":true}`）會直接通過並鑄證，**不驗首行裁決、不驗 40 字、也不驗真的符合那份 schema**。找不到 node 或判準模組時**一律 fail-closed**（exit 45、不鑄造）——驗不了就不該當成驗過了。
-- 諮詢簡報一次**批次列出本里程碑所有待決問題**（方案取捨、風險、審查重點），Codex 一次回答。簡報（現況數據＋候選方案＋初判，請它挑戰你的假設）簡報結尾固定要求「最終回覆第一行必須是 `ALLOW: <理由>` 或 `BLOCK: <理由>`」——首行不合格會 exit 43、不鑄造憑證、整趟白跑（討論模式與 schema 模式可省略）。**用 Write 工具寫進 scratchpad**，再用 PowerShell 工具跑 `scripts/codex-consult.ps1 -Dir <repo> -PromptFile <brief>`（工具 timeout 360000ms；**一律 `-PromptFile`**，inline `-Prompt` 已 deprecated；`-Dir` 給專案根的絕對路徑，寫法與之後動作的路徑相同：憑證存的是 `-Dir` 字串，hook 只做字串前綴比對（不分大小寫與斜線方向），`-Dir .`、8.3 短名對長名、junction 對實際路徑都會被當成另一個專案，連 `codex-exec.ps1` 派工也會被擋（見 backlog [`CREDENTIAL-REPO-ALIAS`](https://github.com/rockon8765/Codex-for-CC/blob/main/docs/backlog.md#CREDENTIAL-REPO-ALIAS)））。**shell 動作（含 `codex-exec.ps1`）比對的是 session cwd，不是腳本的 `-Dir`；檔案工具比對 `file_path`。憑證的 `-Dir` 要同時涵蓋兩者**，而且與 `-Scope` 用同一根；要派工到姊妹目錄、worktree，或 session cwd 在專案上層時，先看 `references/orchestration.md` §3.5「憑證」。為什麼不能用 shell 寫簡報、不能用 Bash 包 `powershell -Command` 呼叫腳本，見 `references/orchestration.md` §3.5。
-- **Claude 擁有最終決定權**：對照、調和、必要時反駁，再決定；有分歧向使用者說明。諮詢逐字稿自動存 `~/.claude/super-mode-logs/`。簡報會送到 Codex 並落地逐字稿 → **全域規則的隱私條款照舊適用**：只放最小必要證據，敏感個資／財務明細先去識別化——**別把 consult 當成完全隔離的顧問**（見下一項）。
-- **諮詢權限界線**：consult 設定了 `--sandbox read-only --ephemeral`，但 sandbox 只約束受沙箱保護的指令——使用者 execpolicy `.rules` 裡命中 `decision="allow"` 的指令會在**沙箱外**執行（`prefix_rule` 是 argv 前綴比對，見 `references/orchestration.md` §3.5；backlog [`EXECPOLICY-ALLOW-INHERIT`](https://github.com/rockon8765/Codex-for-CC/blob/main/docs/backlog.md#EXECPOLICY-ALLOW-INHERIT)）。即使沒有這類 allow，也不能推論 MCP／apps／hooks 的外部副作用受到同樣限制：consult 與一般 `codex exec` 一樣，會載入使用者 `~/.codex/config.toml` 的 MCP server 與帳號 app（connector），工具核准不受 `--sandbox read-only` 影響。即使 `approval_policy=never`，預設 `auto` 下標為唯讀（`readOnlyHint: true`）的 MCP／帳號 app 工具，以及使用者設為 `approval_mode = "approve"` 或在互動版按過「永遠允許」而持久化核准的工具，都可免核准執行；後者可能包含會改變狀態的操作（例如在瀏覽器執行任意程式碼），其餘需核准的工具在審核者為預設 `user` 時會被拒。2026-09-14 驗收時，同一次 consult 也實測觀察到帳號 connector MCP 註冊、工具目錄含寫入操作、`approval_policy=never`。consult 因此不只可讀 repo，實際能力取決於使用者的 Codex 設定，skill 本身不限制這些工具。（認證後能否實際呼叫、敏感讀取與外部寫入仍未驗；核准行為依 Codex 0.156.1 原始碼，未 live 驗證，見 backlog [`CONNECTOR-EXPOSURE`](https://github.com/rockon8765/Codex-for-CC/blob/main/docs/backlog.md#CONNECTOR-EXPOSURE)；驗收與待辦紀錄（[`docs/ACCEPTANCE-capability-boundary-2026-09-14.md`](https://github.com/rockon8765/Codex-for-CC/blob/main/docs/ACCEPTANCE-capability-boundary-2026-09-14.md)、`docs/backlog.md`）在 Codex-for-CC checkout，安裝到 `~/.claude/` 的副本不含 `docs/`。）
-- **硬性強制**：超級模式啟用時，consult-gate hook 會攔下**它看得到的狀態改變動作**——只有 settings.json matcher 有列到的工具才進得了 hook（檔案寫入、非唯讀 shell／Monitor、MCP 寫入／外發、外發／遠端觸發／排程／發佈／worktree 內建工具），要求 20 分鐘內的諮詢憑證；唯讀動作自動放行。**default-deny 只在「進得了 hook」的範圍內成立**：無法判定唯讀的 shell／Monitor 一律要憑證；MCP 寫入／已知副作用（讀名誤導）／未知工具除非在 hook 白名單（`MCP_PATHLESS_ALLOW`）內，**有憑證也直接拒**（見 `references/orchestration.md` §3.5）——但 **matcher 沒列到的內建工具（例如跨 session 外發的 `SendMessage`，目前未納管；舊例 `TaskCreate` 自 Claude Code 2.1.268 起在新模型已不提供）與已放行程序「內部」衍生的動作（test runner 生出的子程序、shell／MCP 自己再呼叫的東西）根本不會進 hook**。**攔不到不等於規則允許**：會改變狀態就照本節先諮詢；要圍堵蓄意繞過得靠 OS sandbox 與 Claude permission（見檔頭定位）。`codex-exec` 派工同樣要憑證（只有 codex-consult/check 與 super-mode 開關在符合腳本呼叫判定時免憑證放行；consult 的權限界線見上一項）。收尾動作（commit/push/merge/publish/deploy）放行後憑證**降為只剩 3 分鐘**（同一條指令內 commit+push 不受影響），逼下一個里程碑重新諮詢。scratchpad 與 `~/.claude`（安全關鍵檔與會被自動執行的檔名除外；帶 `-Scope` 時 scope 外暫存路徑另有例外；路徑無法正規化時不豁免，見 `references/orchestration.md` §3.5）寫入豁免。**被擋時照 hook 的拒絕訊息做**——它會給出當下該跑的指令；但諮詢本身也可能被擋：腳本呼叫的參數（含 `-Dir` 路徑）裡有 `& ; | < >`、反引號或 `$(` 時，即使在引號內也算串接，照拒絕訊息再諮詢會繞圈（專案路徑含這些字元時的脫困寫法是 `-Dir $PWD.ProviderPath`，見 `references/orchestration.md` §3.5「豁免」）；檔案工具的 `file_path` 含 `.`／`..` 段、段尾點或空白、磁碟機冒號以外的 `:`（ADS）、`\\?\`／`\\.\` 裝置前綴，或不是完全限定的絕對路徑時也一樣，先改成正規絕對路徑，再照新的拒絕訊息做（見同節「防殘留」）。完整攔截面枚舉、豁免細則與 pathless 取捨見 `references/orchestration.md` §3.5。（2026-10-17 事實訂正：進得了 hook 也不代表 gate 的結果是最終的——Claude Code 2.1.287 起，使用者自裝的 mod 可以推翻或短路這道 gate，見檔頭定位段。）
-- **非超級模式的日常討論**：走全域常駐規則（`~/.claude/CLAUDE.md`「Codex 討論夥伴」）——決策型輸出交付前先用 `codex-consult.ps1 -Dir <repo> -NoCredential -PromptFile <brief>` 與 Codex 討論（`-NoCredential`：不 mint 憑證，日常討論不會替並行的超級模式 session 解鎖動作）。超級模式啟用時以本節節奏優先、照常 mint 憑證，勿雙重諮詢。
+## 3.5 諮詢節奏（advice gate）
+**每個里程碑諮詢一次，另在任何不可逆動作前諮詢一次。** 里程碑內的例行判斷（要不要退回、diff 疑點、下一步順序）併入下一次里程碑諮詢批次問。可不問：純閒聊、純狀態回報、純唯讀探索（Read／Grep／ls）。
+- **節奏不是憑證期限**：憑證是與里程碑無關的 20 分鐘硬限，收尾動作（commit／push／merge／publish／deploy）放行後剩餘有效期縮短為最多 3 分鐘，`codex-exec` 派工也不延長它；長派工後的回寫或同里程碑的下一步可能要再諮詢一次。里程碑收尾的回寫排在 commit 前那次諮詢之後，就不必多問；中途可能逾時的，把待決問題併進同一份簡報。
+- **簡報**：一次批次列出本里程碑所有待決問題（現況數據、候選方案、你的初判，請它挑戰假設），結尾固定要求「最終回覆第一行必須是 `ALLOW: <理由>` 或 `BLOCK: <理由>`」。範本見 orchestration §3.5。
+- **首行裁決**：格式是 `^(ALLOW|BLOCK)\s*:`，大小寫敏感，動詞與冒號之間允許空白。首行不合格式、回覆空白或過短時，`codex-consult` 以 exit 43 結束、不鑄造憑證；既有憑證不動，但不得憑它執行原動作。首行不合格式視為 BLOCK：照 `CONSULT_NO_VERDICT` 訊息在簡報結尾補上首行裁決要求後重問一次，取得合法首行才可執行；重問仍不合格或回 `BLOCK`，就不做並回報使用者。回覆空白或過短（`CONSULT_UNUSABLE_ANSWER`）通常代表諮詢沒有發生，照「Codex 失敗時」處理。這道檢查只確認輸出形式合格，不判斷答得對不對，也不強制核心規則第 2 條。討論模式（`-NoCredential`）、`-SchemaFile` 模式的門檻與 exit 45 見 orchestration §3.5「首行裁決」。
+- **憑證綁路徑**：shell 動作（含 `codex-exec.ps1`）比對 session cwd，不是腳本的 `-Dir`；檔案工具比對 `file_path`。諮詢的 `-Dir` 要同時涵蓋兩者，寫法與之後動作的路徑相同（`-Dir .`、8.3 短名、junction 都會被當成另一個專案）。要派工到姊妹目錄、worktree，或 session cwd 在專案上層時，先看 orchestration §3.5「憑證」。
+- **Claude 有最終決定權**：對照、調和、必要時反駁，再決定；有分歧向使用者說明。
+- **consult 不是隔離的顧問**：簡報會送到 Codex 並落地逐字稿，全域規則的隱私條款照舊適用（只放最小必要證據，敏感個資／財務明細先去識別化）。`--sandbox read-only` 只約束受沙箱保護的指令：命中使用者 execpolicy allow 規則的指令在沙箱外執行，也不能由它推論 MCP server、帳號 app 與 hooks 的外部副作用受到同樣限制；consult 的實際能力取決於使用者的 Codex 設定（orchestration §3.5「諮詢權限界線」）。
+- **gate 攔什麼**：matcher 列到的狀態改變動作（檔案寫入、非唯讀或無法判定唯讀的 shell／Monitor、MCP 寫入／外發、外發／排程／發佈／worktree 內建工具）要 20 分鐘內的憑證。免憑證的只有唯讀動作、`codex-consult`／`codex-check`／`super-mode` 的腳本呼叫，以及 scratchpad 與 `~/.claude` 的檔案工具寫入；例外與完整規則見 orchestration §3.5「硬性強制」。
+- **非超級模式的日常討論**走全域規則（`~/.claude/CLAUDE.md`「Codex 討論夥伴」）：決策型輸出交付前用討論模式（`-NoCredential`）：不鑄憑證，不會替並行的超級模式 session 解鎖動作。超級模式啟用時以本節節奏優先、照常鑄憑證，不雙重諮詢。
 
 ## 4. 里程碑回寫 md
-每完成一步 / 里程碑，立即回寫規格 md（勾掉項目、記錄決策與偏差、升版、更新未決）。建議接 Stop / PostToolUse hook 強制（可主動提議幫設定）。
+每完成一步或里程碑，立即回寫規格 md：勾掉項目、記錄決策與偏差、升版、更新未決。回寫時在 md 的續作註記帶一句「續作前先重新呼叫超級模式 skill，並查 gate 狀態」；每個里程碑開始前自己也照 §0 查一次。可提議接 Stop／PostToolUse hook 強制回寫。
 
 ## 5. Ultracode 疊用
-ultracode 開啟時：理解 / 設計 / 審查階段用 Workflow 多代理（唯讀分析），派工仍走 `scripts/codex-exec.ps1`（見 §3）。對照分工見 `references/orchestration.md`。
-**鐵則：每步只有一個 worker pool 寫檔。** 預設 Codex 寫程式，Claude 的 Workflow agents 只做不寫檔的研究／規劃／審查。
-**鐵則：Workflow / subagent 一律禁止呼叫 `codex-consult.ps1` / `codex-exec.ps1`。** 子代理被 gate 擋下時**回報 orchestrator（主 Claude）就停手**，由主線統一諮詢與派工；子代理要跑 build/verify 也交給主線。（各自諮詢的代價見 `references/orchestration.md` §5。）
-**鐵則：超級模式期間禁用官方 codex plugin 的 `/codex:rescue` 與 `/codex:transfer`（若有安裝）。** `codex:codex-rescue` 是「會呼叫 Codex 的子代理」、description 標了 proactive（主線可能不待你開口就派它），且預設帶 `--write`＝workspace-write 卻沒有 spec／brief／驗收條件——同時違反上一條鐵則與 §1 spec-first。官方的 Stop review gate（`/codex:setup --enable-review-gate`）一律不開——它 fail-closed、本 gate fail-open，兩套語義相反且都叫 Codex。**不得**把 `codex-companion.mjs` 加進 gate 白名單繞路（`status` 與 `task --write` 只差參數尾巴，前綴白名單＝提權）。**審查類 `/codex:review`／`/codex:adversarial-review` 則可用**：在諮詢憑證窗內直接跑、**不必**關超級模式（依 `docs/plugin-reeval-2026-08.md` A3：只禁 rescue／transfer）；一律 `--wait`、且 spec／AC 驗收不外包——選哪支、操作規則與觸發門檻見 `references/orchestration.md` §5.1。
-> 新一代模型（Opus 5 起；as-of 2026-09 現為 Claude 5 家族／Fable 5.1，規則不變）比前代**更傾向主動派子代理**。fan-out 只用在**真正獨立**的工作分支（多檔平行調查、彼此無依賴的研究線）；能在主線幾個工具呼叫內做完的事別外包——N 個平行子代理各自撞 gate、各自回報，只會拖慢主線。
-
-**模型與 effort（本機姿態：靜默繼承、不指定）**
-- Workflow / Agent 呼叫**不要指定 `model`，也不要指定 `effort`**——兩者省略時都跟隨 session 值，那是使用者依任務自己調的旋鈕。（2026-10-17 事實訂正：「省略時跟隨 session」只在沒有其他覆寫時成立。例外包括：自訂子代理 frontmatter 的 `model`／`effort`；環境變數 `CLAUDE_CODE_SUBAGENT_MODEL`；`CLAUDE_CODE_EFFORT_LEVEL`（優先於 frontmatter，也優先於 Claude Code 2.1.292 起 Agent 工具的單次 `effort` 參數）；2.1.296 起的 `CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL`。）
-- **別自作主張降階。** 要降階必須有具體理由，不是「唯讀階段就降一階省額度」的反射動作。本機姿態：Sonnet 可接受、**Haiku 不可**（as-of 2026-09：Sonnet 5／Haiku 4.5）。（理由見 `references/orchestration.md` §5。）
-- 子代理的工具權限由 `agentType` 決定（唯讀階段用 `Explore` / `Plan` 這類唯讀 agent type）；call-time **沒有** `tools` allowlist / `permissionMode` / `maxTurns` 這些參數，別憑空發明。
+ultracode 開啟時：理解／設計／審查階段用 Workflow 多代理（唯讀分析），派工仍走 `scripts/codex-exec.ps1`。單一 writer 與子代理的規則是核心規則第 4、5 條；分工表、理由與 ultracode 的啟用條件、成本見 orchestration §5。要靠 Workflow 派多代理前，先確認當下 session 真的有 `Workflow` 工具。
+- **超級模式期間不用官方 codex plugin 的 `/codex:rescue` 與 `/codex:transfer`（若有安裝）**，不開它的 Stop review gate（`/codex:setup --enable-review-gate`），也不把 `codex-companion.mjs` 加進 gate 白名單。審查類 `/codex:review`／`/codex:adversarial-review` 可在憑證窗內直接用、不必關超級模式。理由與操作規則見 orchestration §5.1。
+- **fan-out 只用在真正獨立的工作分支**（多檔平行調查、彼此無依賴的研究線）。是否派子代理取決於 harness 與任務；主線幾個工具呼叫內做得完的事別外包，N 個平行子代理各自撞 gate、各自回報只會拖慢主線。
+- **模型與 effort 靜默繼承**：Workflow／Agent 呼叫不指定 `model`，也不指定 `effort`，那是使用者依任務自己調的旋鈕。「省略時跟隨 session 值」只在沒有其他覆寫時成立（自訂子代理 frontmatter、`CLAUDE_CODE_SUBAGENT_MODEL`、`CLAUDE_CODE_EFFORT_LEVEL`、`CLAUDE_CODE_SUBAGENT_EFFORT` 等環境變數），而且子代理模型與主對話不同時 effort 不跟 session；清單與優先序見 orchestration §5。
+- **不自行降階**：降階要有具體理由，不是「唯讀階段就降一階省額度」的反射動作。本機姿態：Sonnet 可接受、Haiku 不可（理由見 orchestration §5）。
+- 子代理的工具權限由 `agentType` 決定（唯讀階段用 `Explore`／`Plan` 這類唯讀 agent type）；call-time 沒有 `tools` allowlist、`permissionMode`、`maxTurns` 這些參數，別憑空發明。
 
 ## 收尾
-一輪結束回報：完成了哪些步驟 / 改了哪些檔、md 規格升到哪版、還有哪些未決 / 下一步、**是否該退出超級模式**（任務收斂則建議退出）。退出時**必跑** `scripts/super-mode.ps1 -Off`（清旗標與憑證、解除 consult-gate；忘了跑會殘留擋到之後的 session，hook 的 8 小時自動解除只是最後保險，而且從 `-On` 起算、工作中也會觸發，見 §0）。**`-Off` 會順手刪掉 `~/.claude/super-mode-logs/` 頂層、檔名符合 codex-consult／codex-exec 產生格式（`codex_consult_<時間戳>.txt`／`codex_exec_<時間戳>.txt`／`codex_exec_<時間戳>_last.txt`）且最後修改超過 14 天的逐字稿**（不進子目錄、不碰其他檔名；刪除或列舉失敗會在 stderr 印 `OFF_CLEANUP_ERROR`，`-Off` 仍照常完成）。**要保留的舊逐字稿／驗收證據，跑之前先移出頂層或另行備份**（子目錄內的檔不會被清）；見 backlog [`OFF-CLEANUP-RECURSIVE`](https://github.com/rockon8765/Codex-for-CC/blob/main/docs/backlog.md#OFF-CLEANUP-RECURSIVE)。**只想清逐字稿、不關模式**（例如日常只跑討論模式 `codex-consult.ps1 -NoCredential`，從不開關超級模式）：跑 `scripts/super-mode.ps1 -Cleanup`，範圍與 `-Off` 相同、不碰旗標與憑證；`-Cleanup -DryRun` 只報符合條件的檔數與位元組數；刪除或列舉失敗在 stderr 印 `CLEANUP_ERROR` 並 exit 1。不要為了清檔去跑 `-Off`：它會清掉全機共用的旗標與憑證，可能關掉別的 session。
+一輪結束回報：完成了哪些步驟、改了哪些檔、md 規格升到哪版、還有哪些未決與下一步、是否該退出超級模式（任務收斂就建議退出）。
+- 退出時跑 `scripts/super-mode.ps1 -Off`（清旗標與憑證、解除 consult-gate）。忘了跑會殘留擋到之後的 session；hook 的 8 小時自動解除只是最後保險（§0）。
+- `-Off` 會順手刪掉 `~/.claude/super-mode-logs/` 頂層超過 14 天的 consult／exec 逐字稿；要保留的逐字稿或驗收證據，跑之前先移出頂層或另行備份。
+- 只想清逐字稿、不關模式：跑 `scripts/super-mode.ps1 -Cleanup`（`-DryRun` 只預覽）。不要為了清檔去跑 `-Off`：它會清掉全機共用的旗標與憑證，可能關掉別的 session。清理範圍與錯誤哨兵見 orchestration「收尾與清理」。
 
-**Codex 疑似額度/認證失敗 runbook**：判準是 **tuple —— exit 42 **且** stderr 出現 `CONSULT_UNAVAILABLE_QUOTA`**，兩者缺一不可。⚠️ **只看到 exit 42 而沒有哨兵，那是 codex 自己的退出碼，不是配額訊號**，照一般失敗處理即可（`exit 42` 的命名空間本來就會撞）。⚠️ 命中 tuple 也**只代表「疑似、未確證」**：判準是「逐字稿尾端的 codex 錯誤行命中配額/認證字樣」，我們手上沒有真正的配額失敗樣本可以校準它 —— **不要對使用者斷言「額度用盡」**，把哨兵訊息與逐字稿路徑原樣轉述。命中時：**立即停手、不要重試諮詢**，向使用者回報現況與選項；經使用者同意可跑 `scripts/super-mode.ps1 -Off` 降級為一般模式（跑之前照上方「收尾」先保全逐字稿），由 Claude 自行完成剩餘工作。連續諮詢失敗 ≥2 次也一律回報使用者，勿在額度最稀缺時空轉。（另有 `exit 46` = 逐字稿或暫存 I/O 不可用/寫壞：可能發生在呼叫 codex 之前（`CONSULT_TRANSCRIPT_UNAVAILABLE`，哨兵註明「尚未呼叫 codex」），也可能是 codex 已以 exit 0 結束、但逐字稿或暫存檔 I/O 出錯（`CONSULT_TRANSCRIPT_FAILED`：Codex 已執行，但輸出尚未經判準驗證、稽核檔可能不完整——不能當成有效諮詢），看哨兵分辨，不能只看裸 exit 46；兩種都**不會鑄造新憑證**（既有憑證不動），屬環境問題不是額度問題。）另一個**具名的非配額失敗**是 GPT-6 Astra（Codex 端模型）的安全 safeguard 拒答：上游 issue #45316／#45327 回報 Codex 0.154.0 會擋掉良性的資料庫／timeout 除錯，#45316 引的訊息是「Daybreak isn't available for Astra. Some cybersecurity requests may still be limited.」（帶安全稽核味的簡報可能命中；屬外部回報、本機未親遇）：照一般失敗處理、把訊息與逐字稿路徑原樣回報使用者，不算配額，也不要自行重試或換模型。（2026-10-17 事實訂正：上面引用的「Daybreak isn't available for Astra…」是 Codex TUI 的通知文案（0.154.0 就是如此），只出現在 #45316，#45327 內文沒有；headless 的 consult／exec 遇到 cyber 拒答時，stderr 只會有 `ERROR: <伺服器訊息>`。2026-08-13 Windows 維護機實際遇過的是 `ERROR: This content was flagged for possible cybersecurity risk...`，所以「本機未親遇」只對 Daybreak 這段文案成立。）
+## Codex 失敗時
+不自行換模型、不斷言原因：把腳本印出的哨兵訊息與逐字稿路徑原樣回報使用者。連續諮詢失敗 2 次以上就停下回報，不在額度最稀缺時空轉；§3.5 的首行格式重問只算一次。
+- **疑似額度／認證失敗**＝exit 42 且 stderr 有 `CONSULT_UNAVAILABLE_QUOTA`，兩者缺一不可；只有 exit 42 是 codex 自己的退出碼，照一般失敗處理。命中也只是疑似，不要對使用者斷言「額度用盡」。命中時停手、不重試諮詢；經使用者同意可跑 `-Off` 降級為一般模式（先照「收尾」保全逐字稿），由 Claude 完成剩餘工作。
+- **exit 46**＝逐字稿或暫存 I/O 不可用或寫壞，屬環境問題，不鑄造新憑證（既有憑證不動）。看哨兵分辨諮詢有沒有送出；Codex 已執行但輸出未經判準驗證的，不能當成有效諮詢。
+- **安全政策拒答**（stderr 只有 `ERROR: <伺服器訊息>`）不是配額訊號：原樣回報使用者，不自行重試或換模型。
+
+判讀細節見 orchestration「失敗 runbook」。
 
 ---
-**本機備註：** Codex CLI 裝於 `C:\npm`（三支腳本都呼叫 `C:\npm\codex.cmd`、刻意避開 `codex.ps1` shim；`codex exec` 等呼叫都經 fresh child `cmd.exe /d /s /c` 啟動（只有 codex-check 的 `--version` 查詢是 PowerShell 直接呼叫該 `.cmd`）；consult／exec 的簡報正規化成 UTF-8 暫存檔後以 stdin 重導向餵入）；一律加 `--skip-git-repo-check`（腳本已封裝這些坑）。Codex 沙箱**進不到 WSL UNC 路徑**（`\\wsl.localhost\...`）→ 改由 Claude 讀檔、把證據餵給設定 `--sandbox read-only` 的 Codex 提供第二意見（權限界線見 §3.5）。諮詢/派工逐字稿與最終回覆都在 `~/.claude/super-mode-logs/`。
+**本機備註：** Codex 沙箱進不到 WSL UNC 路徑（`\\wsl.localhost\...`）：改由 Claude 讀檔，把證據餵給 consult 提供第二意見（權限界線見 §3.5）。腳本怎麼呼叫 Codex CLI 見 orchestration「本機備註」。
 
-> **授權告示**：本檔 §3 最後一條的句尾規則改寫自 OpenAI codex-plugin-cc v1.0.5–v1.0.6（Apache-2.0），已中譯並修改；收尾段 runbook 引用的 Daybreak 通知原句出自 openai/codex（Apache-2.0）。見 Codex-for-CC repo 根目錄（https://github.com/rockon8765/Codex-for-CC）的 LICENSE、NOTICE 與 THIRD_PARTY_NOTICES.md。
+> **授權告示**：本檔「核心規則」第 6 條句尾的規則（未經使用者同意不接手實作）改寫自 OpenAI codex-plugin-cc v1.0.5–v1.0.6（Apache-2.0），已中譯並修改。見 Codex-for-CC repo 根目錄（https://github.com/rockon8765/Codex-for-CC）的 LICENSE、NOTICE 與 THIRD_PARTY_NOTICES.md。

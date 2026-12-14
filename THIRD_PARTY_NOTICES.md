@@ -3,7 +3,7 @@
 Codex-for-CC 本身依 Apache License 2.0 授權（見 [`LICENSE`](LICENSE)），上游的歸屬通知照錄在 [`NOTICE`](NOTICE)。本檔補充 NOTICE 沒有寫的細節：
 
 - 第 1、2 節：改寫或引用自上游的檔案，以及修改說明。這些部分與本專案同為 Apache-2.0，上游版權仍歸原權利人。Apache-2.0 §4(b) 要求被修改的檔案帶有修改告示；本檔是集中說明，各檔的告示分成下列三種：
-  - **檔內加告示**：`windows/`、`macos/` 兩個平台的 `orchestration.md`、`SKILL.md`、`CLAUDE-global-rule.md`；`docs/plugin-learnings-plan-2026-07.md`、`docs/plugin-reeval-2026-08.md`、`docs/codex-check-hardening-plan-2026-07.md`、`docs/handoff-capability-baseline-port.md`、`docs/AUDIT-upstream-drift-2026-09-14.md`、`docs/AUDIT-upstream-drift-2026-10-17.md`。另外 `docs/AI-INSTALL.md` 步驟 5 也加一行告示，說明 append 進 `~/.claude/CLAUDE.md` 的內容含有改寫自上游的句子。
+  - **檔內加告示**：`windows/`、`macos/` 兩個平台的 `orchestration.md`、`SKILL.md`、`CLAUDE-global-rule.md`（`orchestration.md` 與 `SKILL.md` 的檔內告示各一行，逐欄出處在本檔第 1.2 節）；`docs/plugin-learnings-plan-2026-07.md`、`docs/plugin-reeval-2026-08.md`、`docs/codex-check-hardening-plan-2026-07.md`、`docs/handoff-capability-baseline-port.md`、`docs/AUDIT-upstream-drift-2026-09-14.md`、`docs/AUDIT-upstream-drift-2026-10-17.md`。另外 `docs/AI-INSTALL.md` 步驟 5 也加一行告示，說明 append 進 `~/.claude/CLAUDE.md` 的內容含有改寫自上游的句子。
   - **同目錄告示檔**：`windows/`、`macos/` 的 `review-output.schema.json` 本身不改，告示放在同目錄的 `review-output.schema.NOTICE.md`。
   - **只列在本檔**：`windows/` 的 `tests/codex-check.tests.ps1` 與 `scripts/codex-check.ps1`、`macos/` 的 `tests/codex-check-stubs/codex` 與 `scripts/codex-check.sh`、`docs/backlog.md`，以及 `linux/` 的凍結副本（不能修改）。
 - 第 3 節：依 MIT 授權的部分，附上原本的版權聲明與許可聲明。這部分依 MIT，不是 Apache-2.0。
@@ -32,7 +32,8 @@ Codex-for-CC 本身依 Apache License 2.0 授權（見 [`LICENSE`](LICENSE)）�
 | 同上 | §3「任務簡報格式（派工）」範本：缺少脈絡、動作安全、工具持續性、完成判準、輸出合約、選配表、brief lint | `skills/gpt-5-4-prompting/` 的 `SKILL.md`、`references/prompt-blocks.md`、`references/codex-prompt-antipatterns.md` | 中譯、濃縮、改寫；「授權內裁量」「完成判準」等條文的方向與上游相反（收緊） |
 | 同上 | §3.5「advice-gate 諮詢簡報範本」的反方規則，以及首行 `ALLOW:`／`BLOCK:` 規則 | `prompts/adversarial-review.md`（`attack_surface`、`finding_bar`、`calibration_rules`、`grounding_rules`）、`prompts/stop-review-gate.md`（`grounding_rules`、`compact_output_contract`） | 逐句中譯並濃縮；首行格式之外的語義由本專案自訂 |
 | 同上 | §5「Ultracode 疊用分工」中「審查產出 findings 後先呈報使用者選擇要修哪些」一句 | `skills/codex-result-handling/SKILL.md` | 單句中譯、改寫 |
-| `{windows,macos,linux}/skills/超級模式/SKILL.md` | §3「指揮 Codex CLI」最後一條的句尾「Claude 不得未經使用者同意接手實作」 | `skills/codex-result-handling/SKILL.md`（對 `codex:codex-rescue` 的規則） | 中譯、改寫並一般化 |
+| `{windows,macos}/skills/超級模式/SKILL.md` | 「核心規則」第 6 條的句尾「未經使用者同意，Claude 不接手實作」（2026-12-14 前在 §3「指揮 Codex CLI」最後一條的句尾） | `skills/codex-result-handling/SKILL.md`（對 `codex:codex-rescue` 的規則） | 中譯、改寫並一般化 |
+| `linux/skills/超級模式/SKILL.md` | §3「指揮 Codex CLI」最後一條的句尾「Claude 不得未經使用者同意接手實作」 | 同上 | 同上 |
 | `{windows,macos,linux}/CLAUDE-global-rule.md` | 「簡報必須逼 Codex 當反方」那條規則的後半（每個反對點的四問、校準、推論標注） | `prompts/adversarial-review.md`（`finding_bar`、`calibration_rules`、`grounding_rules`） | 中譯並大幅濃縮。`docs/AI-INSTALL.md` 步驟 5 會把這份檔的全文 append 進使用者的 `~/.claude/CLAUDE.md` |
 | `{windows,macos,linux}/skills/超級模式/references/review-output.schema.json` | 全檔 | `schemas/review-output.schema.json` | 欄位、兩組 enum、數值限制、`additionalProperties` 與鍵的順序都與上游相同；`$schema` 由 2020-12 改為 draft-07、刪除 5 處 `minLength: 1`、改為緊湊排版 |
 | `docs/plugin-learnings-plan-2026-07.md` | 計畫內嵌的規則中譯與 schema 規格 | 上列各檔（依 v1.0.5） | 中譯、摘錄 |
@@ -41,6 +42,48 @@ Codex-for-CC 本身依 Apache License 2.0 授權（見 [`LICENSE`](LICENSE)）�
 另有幾條規則只沿用上游的欄位概念（`default_follow_through_policy`、`completeness_contract`、`verification_loop`），內容方向相反；列在這裡作為致謝。
 
 **`linux/` 的附註**：`linux/skills/超級模式/references/orchestration.md` 的「出處與改寫」舊註，記載的版本與來源有誤（寫成 v1.0.6，並把整組條文歸給 `gpt-5-4-prompting`）。`linux/` 已凍結、不能修改，出處請以本檔的記載為準。
+
+### 1.2 逐欄出處與改寫說明（原在檔內，2026-12-14 移入本檔）
+
+下列出處註原本寫在 `windows/`、`macos/` 兩個平台的 `skills/超級模式/references/orchestration.md` 與 `skills/超級模式/SKILL.md` 檔內。2026-12-14 為了縮短安裝副本，把它們移到這裡：逐句照錄，沒有刪改，原本的粗體、連結與日期都保留。這兩個檔各留一行授權告示指向本檔。`linux/` 的凍結副本仍保有檔內舊註（見 1.1 的附註）。
+
+照錄的文字裡，「本註」「上面範本」「上列」指原檔的對應位置（各小節標題已註明）；「另有就地出處註」指的那幾則，現在是本節的後三個小節。
+
+#### `orchestration.md` §3「任務簡報格式（派工）」範本與 §2 `## 限制`
+
+> **出處與改寫**（2026-08-28 撰寫；2026-10-18 事實訂正：原寫「決策邊界／授權內裁量／動作安全／工具持續性／完成判準，選擇性移植自官方 plugin 的 `gpt-5-4-prompting` skill（v1.0.6）」，並把 XML 那句歸給未指明的「官方 prompt 指南」，兩處都不正確；背景見 [`docs/plugin-reeval-2026-08.md`](https://github.com/rockon8765/Codex-for-CC/blob/main/docs/plugin-reeval-2026-08.md) A4）：本註涵蓋 §3 範本與 §2 `## 限制` 的對應條文；§3.5 反方規則、§5 審查紀律、SKILL §3 的「不得接手實作」另有就地出處註。下文「plugin」指 [openai/codex-plugin-cc](https://github.com/openai/codex-plugin-cc) 的 `plugins/codex/skills/gpt-5-4-prompting/`（Apache-2.0，Copyright 2026 OpenAI）；2026-07-07 加入的部分依 v1.0.5，2026-08-28（A4）加入的依 v1.0.6，引用到的檔兩版內容相同。逐欄出處：
+> - **決策邊界**：plugin 沒有對應 block；由 2026-08-28 的 Codex 諮詢起草、Claude 編修。
+> - **角色契約**：本 repo 規則（對應 §5 單一 writer pool 與子代理鐵則），plugin 沒有對應 block；2026-10-17 先寫在安裝副本，2026-10-24 的修訂把它併回 repo。
+> - **授權內裁量**：本 repo 的收緊規則。plugin 的 `default_follow_through_policy` 讓 worker 在「低風險歧義」時自行續行，照搬等於授權它**解讀規格契約**，故收緊成「只有 AC 可觀察結果等價才可裁量」。中文初稿出自同一次諮詢。
+> - **缺少脈絡**：「repo 事實先用唯讀工具查」改寫自 plugin `references/prompt-blocks.md` 的 `missing_context_gating`。回 `BLOCKED` 而非提問是本 repo 的語義：`codex exec` 是**單輪背景任務**，沒有「停下來問 Claude」這回事。
+> - **動作安全**：「不得順手重構／改名／清理無關程式碼」改寫自 plugin `action_safety`；「遇到回 BLOCKED，不是先講再做」是反向收緊（原文是動手前先點出風險）。
+> - **工具持續性**：沿用 plugin `tool_persistence_rules` 的結構並大幅改寫；「拿到空白或部分結果換一種策略重試」子句譯自 OpenAI 官方的 GPT-5.4 prompt guidance，經同一次諮詢轉介進來。中文初稿出自該次諮詢。
+> - **完成判準**：只借 plugin `completeness_contract` 的欄位名，方向相反（原文要求找後續修補，這裡禁止找 AC 以外的工作）；逐項核算、未完成標 `BLOCKED` 的概念出自 GPT-5.4 prompt guidance（原文為 `[blocked]`）。中文初稿出自同一次諮詢。
+> - **回報分段欄（已驗證事實／推論）與收工前自驗**：「最高價值的結論放最前面」改寫自 plugin `structured_output_contract`；事實與推論分段、收工前自驗只借 `grounding_rules`／`verification_loop` 的概念。
+> - **選配表與 brief lint**：「觀察到的事實／推論／未決」「優先一手來源」改寫自 plugin `research_mode`／`citation_rules`；lint 第 1–3 條改寫自 plugin `references/codex-prompt-antipatterns.md` 與該 skill `SKILL.md` 的 core rules，第 4 條借 antipattern 標題「Vague task framing」擴寫。
+> - **§2 `## 限制`**：缺脈絡那條同上（`missing_context_gating`）；其餘條文只借 `action_safety` 的概念。
+>
+> **未移植**：`progress_updates`（背景執行＋逐字稿落地已覆蓋）、5 份 recipe 全文（其檔頭「診斷／修復類預設 write mode」與 SKILL §1 spec-first 相衝）。**全面 XML 化亦未採用**——`codex-exec` 走 stdin 純文字、路徑上沒有 XML parser。這點和 plugin `SKILL.md` 的「Use XML tags consistently」相反，參考的是 OpenAI 通用《Prompt engineering》指南「Message formatting with Markdown and XML」一節（Markdown 表階層、XML 標出一段內容的起訖，只借概念）；選配表「**只有**大段 context 才用 XML」是本 repo 的收窄，原文沒有「只」。
+>
+> 上列改寫自 plugin 的條文都**已修改**（中譯、濃縮、改寫），不是上游原文；授權全文見 repo 根目錄 [`LICENSE`](https://github.com/rockon8765/Codex-for-CC/blob/main/LICENSE)，上游歸屬見 [`NOTICE`](https://github.com/rockon8765/Codex-for-CC/blob/main/NOTICE)，逐檔修改說明見 [`THIRD_PARTY_NOTICES.md`](https://github.com/rockon8765/Codex-for-CC/blob/main/THIRD_PARTY_NOTICES.md)。兩份 OpenAI 指南頁面未見開放授權聲明，相關字句與概念不在本 repo 授權範圍內，來源列在 `THIRD_PARTY_NOTICES.md` 的非開源引文段。
+
+上面照錄的是 Windows 版。macOS 版只有下列這一條文字不同，照錄如下：
+
+> - **角色契約**：本 repo 規則（對應 §5 單一 writer pool 與子代理鐵則），plugin 沒有對應 block；2026-10-17 先寫在 Windows 安裝副本。2026-10-24 另有一份修訂把它併回 repo 的 Windows 版，本檔同日依該修訂同步（腳本名改為 `.sh`）；兩份修訂分開合併。
+
+#### `orchestration.md` §3.5「advice-gate 諮詢簡報範本」（反方規則與首行裁決那一行）
+
+> **出處**：上面範本的「反方規則」改寫自 [openai/codex-plugin-cc](https://github.com/openai/codex-plugin-cc) 的 `plugins/codex/prompts/adversarial-review.md`（Apache-2.0，Copyright 2026 OpenAI）——(a) ← `attack_surface`；「不挑 style」與 (b) 四問 ← `finding_bar`；(c) ← `calibration_rules`；(d) 前半 ← 同檔 `grounding_rules`，後半 ← `prompts/stop-review-gate.md` 的 `grounding_rules`。最後一行改寫自 `stop-review-gate.md` 的 `compact_output_contract`，只沿用首行 `ALLOW:`／`BLOCK:` 格式，鑄證語義是本 repo 自訂。依據 v1.0.5（v1.0.6 內容相同），經中譯、濃縮，**已修改**，不是上游原文；見 [`NOTICE`](https://github.com/rockon8765/Codex-for-CC/blob/main/NOTICE) 與 [`THIRD_PARTY_NOTICES.md`](https://github.com/rockon8765/Codex-for-CC/blob/main/THIRD_PARTY_NOTICES.md)。
+
+#### `orchestration.md` §5「審查產出 findings 後先呈報使用者選擇要修哪些，勿自動批次修」一句
+
+（出處：改寫自 [openai/codex-plugin-cc](https://github.com/openai/codex-plugin-cc) `plugins/codex/skills/codex-result-handling/SKILL.md` 的同義規則，v1.0.5（v1.0.6 相同），Apache-2.0；已修改，見 [`NOTICE`](https://github.com/rockon8765/Codex-for-CC/blob/main/NOTICE) 與 [`THIRD_PARTY_NOTICES.md`](https://github.com/rockon8765/Codex-for-CC/blob/main/THIRD_PARTY_NOTICES.md)）
+
+#### `SKILL.md`「Claude 不得未經使用者同意接手實作」一句
+
+這一句在 `windows/`、`macos/` 的 `SKILL.md` 現位於「核心規則」第 6 條句尾（2026-12-14 前在 §3「指揮 Codex CLI」最後一條句尾）。原檔內的出處註：
+
+（額度耗盡 runbook 的一般化；改寫自 [openai/codex-plugin-cc](https://github.com/openai/codex-plugin-cc) `codex-result-handling` skill 對 `codex:codex-rescue` 的規則，v1.0.5（v1.0.6 相同），Apache-2.0，已修改，見 [`NOTICE`](https://github.com/rockon8765/Codex-for-CC/blob/main/NOTICE) 與 [`THIRD_PARTY_NOTICES.md`](https://github.com/rockon8765/Codex-for-CC/blob/main/THIRD_PARTY_NOTICES.md)）
 
 ## 2. openai/codex（Apache-2.0）
 
@@ -55,7 +98,7 @@ Codex-for-CC 本身依 Apache License 2.0 授權（見 [`LICENSE`](LICENSE)）�
 
 | 本 repo 的檔案 | 段落 | 上游來源 | 說明 |
 |---|---|---|---|
-| `{windows,macos,linux}/skills/超級模式/SKILL.md` | 「收尾」段的 Codex 額度／認證失敗 runbook | `codex-rs/tui/src/history_cell/notices.rs`（rust-v0.154.0） | Daybreak 通知兩句；只把撇號 U+2019 換成 ASCII `'` |
+| `linux/skills/超級模式/SKILL.md` | 「收尾」段的 Codex 額度／認證失敗 runbook | `codex-rs/tui/src/history_cell/notices.rs`（rust-v0.154.0） | Daybreak 通知兩句；只把撇號 U+2019 換成 ASCII `'`。`windows/`、`macos/` 的 `SKILL.md` 原本也引用這兩句，2026-12-14 起不再引用原句（`orchestration.md`「失敗 runbook」改以中文轉述） |
 | `windows/skills/超級模式/tests/codex-check.tests.ps1` | codex stub | `codex-rs/cli/src/plugin_cmd.rs`、`codex-rs/cli/src/mcp_cmd.rs`、`codex-rs/exec/src/lib.rs`（rust-v0.144.3） | 三句 CLI 輸出；`mcp list` 那句的結尾截短 |
 | `macos/skills/超級模式/tests/codex-check-stubs/codex` | codex stub | `codex-rs/cli/src/plugin_cmd.rs`、`codex-rs/cli/src/mcp_cmd.rs`（rust-v0.144.3） | 兩句 CLI 輸出；`mcp list` 那句的結尾截短 |
 | `windows/skills/超級模式/scripts/codex-check.ps1`、`macos/skills/超級模式/scripts/codex-check.sh` | 程式註解 | 同上 | 在註解中引用上列字串（全句或前綴） |
