@@ -91,7 +91,7 @@ if [ -n "$missing" ]; then
 fi
 
 pass=0; fail=0; failed=""
-EXPECTED_CHECKS=27   # 只證明「沒少跑案」，不證明案子有牙齒
+EXPECTED_CHECKS=36   # 只證明「沒少跑案」，不證明案子有牙齒
 
 chk() {
   if [ "$2" = "$3" ]; then pass=$((pass+1)); else
@@ -179,6 +179,21 @@ chkm "4f 要附「未據此判定」的提示" "$ERR" "未據此判定" 1
 run 7 "" "ERROR: 429 Too Many Requests"
 chk  "4g 錯誤行上的 429 → 42"     "$RC" "42"
 
+# API spend-limit 文案：Codex CLI 0.177.4 的 codex-rs/protocol/src/error.rs
+# （APISpendLimitExceeded）是 "Your API {key|project|organization} has reached its spend limit."，
+# 三種 scope 都不含 usage limit／quota／429，要靠 spend limit 這個詞命中。
+for scope in key project organization; do
+  run 7 "" "ERROR: Your API $scope has reached its spend limit."
+  chk  "4j[$scope] 錯誤行上的 spend limit → 42" "$RC" "42"
+  chkm "4k[$scope] spend limit 的哨兵在 stderr" "$ERR" "CONSULT_UNAVAILABLE_QUOTA" 1
+done
+# 同一句不在錯誤行上 → 只提示、不判定（與 4d–4f 同一條規則）。
+run 7 "" "note: Your API key has reached its spend limit.
+ERROR: plain failure"
+chkm "4l 非錯誤行的 spend limit 不得判成配額" "$ERR" "CONSULT_UNAVAILABLE_QUOTA" 0
+chk  "4m 仍要原樣傳回退出碼"                "$RC" "7"
+chkm "4n 要附「未據此判定」的提示"          "$ERR" "未據此判定" 1
+
 echo "§4c 大量輸出：判準不得因 SIGPIPE 而靜默失效"
 # 40 行 x 約 10KB，每行都是 quota ERROR。舊寫法（printf | grep -q）在 pipefail 之下
 # 會因為 grep 提早關管線讓 printf 得 141，整條 pipeline 非零 → if 判 false → 漏判。
@@ -248,7 +263,7 @@ if [ -z "$trigger_locale" ]; then
     # ⚠️ **不要**補假的 PASS 讓尾行維持 22/0 —— 自動化入口只讀摘要，補了就分不出
     #    「跑完 22 案」與「跳過 locale 維度」。改成降低期望案數，並在**摘要行**留標記。
     locale_skipped=1
-    EXPECTED_CHECKS=24
+    EXPECTED_CHECKS=33
   else
     echo "  FAIL  找不到 charmap 非 ASCII 的 locale ⇒ locale 維度無法驗證。"
     echo "        這是 hard fail 而不是 skip：靜靜略過會讓「全綠」失去意義。"

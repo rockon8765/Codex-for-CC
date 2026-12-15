@@ -71,6 +71,8 @@ Codex-for-CC 本身依 Apache License 2.0 授權（見 [`LICENSE`](LICENSE)）�
 
 > - **角色契約**：本 repo 規則（對應 §5 單一 writer pool 與子代理鐵則），plugin 沒有對應 block；2026-10-17 先寫在 Windows 安裝副本。2026-10-24 另有一份修訂把它併回 repo 的 Windows 版，本檔同日依該修訂同步（腳本名改為 `.sh`）；兩份修訂分開合併。
 
+**2026-12-15 增補**（新寫的說明，不是照錄）：§3 範本「完成判準」新增的那一句（要求回 `BLOCKED` 時只擋受影響的 AC、其餘照常完成、不得自行更換交付成果），以及 §2 `## 限制` 開頭的適用條件句，都是本 repo 的文字。前一句的概念參考 OpenAI API 指南談 gpt-6.3-astra 的一節（卡住時在範圍內完成其餘工作、改交不同成果前先問），依 [`docs/AUDIT-upstream-drift-2026-12-14.md`](docs/AUDIT-upstream-drift-2026-12-14.md) §3.3 與 §8 第 7 點的摘述寫成，只借概念，沒有引用原文。
+
 #### `orchestration.md` §3.5「advice-gate 諮詢簡報範本」（反方規則與首行裁決那一行）
 
 > **出處**：上面範本的「反方規則」改寫自 [openai/codex-plugin-cc](https://github.com/openai/codex-plugin-cc) 的 `plugins/codex/prompts/adversarial-review.md`（Apache-2.0，Copyright 2026 OpenAI）——(a) ← `attack_surface`；「不挑 style」與 (b) 四問 ← `finding_bar`；(c) ← `calibration_rules`；(d) 前半 ← 同檔 `grounding_rules`，後半 ← `prompts/stop-review-gate.md` 的 `grounding_rules`。最後一行改寫自 `stop-review-gate.md` 的 `compact_output_contract`，只沿用首行 `ALLOW:`／`BLOCK:` 格式，鑄證語義是本 repo 自訂。依據 v1.0.5（v1.0.6 內容相同），經中譯、濃縮，**已修改**，不是上游原文；見 [`NOTICE`](https://github.com/rockon8765/Codex-for-CC/blob/main/NOTICE) 與 [`THIRD_PARTY_NOTICES.md`](https://github.com/rockon8765/Codex-for-CC/blob/main/THIRD_PARTY_NOTICES.md)。
