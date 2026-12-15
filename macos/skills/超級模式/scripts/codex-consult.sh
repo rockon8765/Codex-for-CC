@@ -377,7 +377,7 @@ rm -f "$ans_tmp" || true
 # ⚠️ 數字用 [^0-9] 圍界而不用 \b：BSD 與 GNU 的 ERE 對 \b 支援不一致。
 # ⚠️ 與 Windows 版**語意等價**（repo 規約）：數字兩側用「非英數」圍界。
 #    只用 [^0-9] 的話 `auth401beta` 會命中，但 Windows 的 \b401\b 不會 —— 判準就漂了。
-quota_re='usage limit|rate limit|(^|[^0-9A-Za-z])429([^0-9A-Za-z]|$)|quota|not logged in|unauthorized|(^|[^0-9A-Za-z])401([^0-9A-Za-z]|$)'
+quota_re='usage limit|rate limit|spend limit|(^|[^0-9A-Za-z])429([^0-9A-Za-z]|$)|quota|not logged in|unauthorized|(^|[^0-9A-Za-z])401([^0-9A-Za-z]|$)'
 # 錯誤行 = 行首（可有空白）接 ERROR，後面是非英數或行尾。ERRORS 不算、ERROR- 算。
 err_line_re='^[[:space:]]*[Ee][Rr][Rr][Oo][Rr]([^0-9A-Za-z]|$)'
 # ⚠️ **不要用 `printf … | grep -q`**：`set -o pipefail` 之下，grep -q 命中就立刻結束、

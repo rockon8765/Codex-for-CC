@@ -334,6 +334,48 @@
 | [`POSIX-CANCEL-CLEANUP`](#POSIX-CANCEL-CLEANUP) | **不只中斷：非中斷的 exit 46 也會在 TMPDIR 留暫存檔**（讀碼；`macos/skills/超級模式/scripts/codex-consult.sh`，Linux 凍結快照與它逐字相同）。以下盤點假設先前的 `rm … \|\| true` 都刪成功（`\|\| true` 不保證刪除）。codex 之後：:228（codex exit 0 但逐字稿寫入失敗）與 :235（`run_validator` 在 :70／:71 建判準暫存檔失敗，經 `mk_or_46` 回 46）都在 :236 的 `rm -f "$ans_tmp"` 之前結束，留下 `codex_answer_XXXXXX`——通常是 codex 回覆，但 :228 也涵蓋 answer 寫入失敗，內容可能完整、部分或空白；:71 失敗時另留空的 `consult_v_out_XXXXXX`。codex 之前：:104 失敗留下空的 `consult_pf_g_`；preflight 的 :107／:113 在 :70 失敗留下 `consult_pf_g_`／`consult_pf_b_`（固定樣本，不含使用者內容），在 :71 失敗再加一個空的 `consult_v_out_`；:165、:168 建到一半失敗留下已建的空檔；:173 簡報寫入失敗留下 `codex_brief_`／`codex_err_`／`codex_answer_`（`codex_brief_` 可能含部分簡報）。:103、:138、:155、:164 的 46 不留 TMPDIR 暫存檔；codex 自己回 46 的情況已經過 :221、:295 的清理。根因同為缺 EXIT trap，不另開 ID；`SKILL.md`／`orchestration.md` 沒有宣稱暫存檔一定會清。另：:235 這條印的是 `mk_or_46` 的共用訊息「**尚未呼叫 codex**」，但這時 codex 已經跑完（讀碼）；靠哨兵訊息分辨 46 發生在 codex 之前或之後時，這條會誤導（診斷訊息契約見 [`EXITCODE-CONTRACT`](#EXITCODE-CONTRACT)）。**Windows 也有同型殘留**（讀碼，未 live）：`windows/skills/超級模式/scripts/codex-consult.ps1:410–413` 的 finally 只清 brief／stderr，:421（codex exit 0 但逐字稿寫入失敗）的 46 跳過 :430 的 answer 清理，可能在 `%TEMP%` 留下含回覆的 `codex_answer_*.txt`；:323 簡報寫入失敗也可能留部分 brief。Windows :421 的訊息正確寫明 codex 已成功，沒有 POSIX 那條誤訊息。 | PR #8 複核讀碼與 `mk_or_46` 結構模擬（rc=46、`codex_answer_XXXXXX` 留在 TMPDIR；2026-10-25 重跑相同）；Codex 反方逐路徑盤點與無建檔 Bash 語義模擬（2026-10-25）；`codex_answer` 權限 0600、內容為 codex 回覆，出自 Mac 端回報，本機未實跑原腳本 |
 | [`CREDENTIAL-REPO-ALIAS`](#CREDENTIAL-REPO-ALIAS) | `codex-consult.sh:253` 是 `repo="$(cd "$dir" 2>/dev/null && pwd \|\| echo "$dir")"`：`cd` 失敗時把原 `-d` 字串原樣寫進憑證 `repo`，不轉絕對路徑。hook 的 `norm()`（:431–436）不依 cwd 解析相對路徑、也不檢查目錄是否存在，`isUnder`（macOS／Linux :535–541）只做正規化後的字串比較。所以一般相對字串（例如 `missing`）比對不到絕對的動作路徑，等於 fail-closed；但不存在的**絕對**字串照樣能比對，例如 `repo=/missing` 涵蓋 `/missing/new.py`——不能概括成「只會 fail-closed」（讀碼＋憑證探針：`repo=missing` 對絕對路徑一律拒、`repo=/missing` 放行 `/missing/new.py`）。以上確認的只是 hook 判定；要走到這行，`codex exec -C "$dir"`（:184）得先以 exit 0 結束，`-C` 指向不存在或進不去的目錄時是否回 0 未驗。同屬 repo 字串未正規化，併入本列、不另開 ID。 | PR #8 複核讀碼與憑證探針；2026-10-25 對 `origin/main` 重讀 |
 
+<a id="drift-1214"></a>
+## 上游漂移稽核登錄（2026-12-14；來源：[`AUDIT-upstream-drift-2026-12-14.md`](AUDIT-upstream-drift-2026-12-14.md)）
+
+2026-12-15 登錄。受驗 tuple、方法與證據狀態的定義都沿用稽核本文，本節只列每一項目前的處置。登錄不代表授權後續工程；要做什麼由使用者當次決定。
+
+稽核 §5 的執行狀況：第 1、2 批已在 commit `8ded38b` 執行（純文件；第 3 批第 2 項的審查輸入訂正屬 §6.1，同一個 commit 做掉）。第 3 批第 4 項在 `03b70ca` 執行（PR [#16](https://github.com/rockon8765/Codex-for-CC/pull/16)）。第 3 批第 1、3、5 項與第 4 批第 1 項在 2026-12-15 執行，其中只有第 4 批第 1 項改了腳本。`linux/` 沒有動；`~/.claude/skills/超級模式/` 的安裝副本沒有隨 2026-12-15 這批同步。
+
+### A. 新項目（稽核 §6.2）
+
+| 項目 | 摘要與證據 | 處置（2026-12-15） |
+|---|---|---|
+| <a id="SKILL-COMPACTION-CUTOFF"></a>**`SKILL-COMPACTION-CUTOFF`**（中） | 稽核 D1：對話壓縮後每個 skill 只重掛前 5,000 tokens；`SKILL.md` 當時實測 13,936 tokens，§3.5 諮詢節奏、§5 鐵則、收尾與額度 runbook 都在切點之後。CONFIRMED（官方 skills 文件＋`count_tokens`）；壓縮後的實際行為未 live。 | **文件已重排**（`8ded38b`）：核心規則、續行規則、指令速查、被擋時入口移到檔案開頭。commit 訊息記兩平台的全檔由 13,936／13,688 降到 8,703／8,581 tokens；登錄時沒有重新量測。未做：壓縮後實際重掛內容的 live 驗證。5,000 是上限不是保證，長 session 開頭啟用的 skill 可能整份不重掛。 |
+| <a id="EXEC-APPROVAL-ONREQUEST"></a>**`EXEC-APPROVAL-ONREQUEST`**（中） | 稽核 D2：Codex CLI 0.174.0 起 `codex exec` 不再強制 `approval_policy=never`；Windows 維護機的有效值是 `on-request`，banner 與 stderr 多一則 human-approval 警告。CONFIRMED（上游 PR＋312 份逐字稿 banner）；對 workspace-write worker 的影響是推論。 | **文件已訂正**（`8ded38b`：兩平台 `orchestration.md`、`README.md`，以及本檔 2026-09-23 登錄 B 節「`DOC-FIX` consult 核准事實」那一列的補記）。未做：影響量測，12-04 之後沒有任何派工逐字稿。派工驗收時要看 stderr 有沒有新的拒絕。wrapper 不明傳 `never`（稽核 §7 已撤回該提案）。 |
+| <a id="CC-DEVMODS-EXEMPT-PATH"></a>**`CC-DEVMODS-EXEMPT-PATH`**（中，待驗） | 稽核 D6：Claude 自寫的 mod 存在 `~/.claude/dev-mods/<session-id>/`，落在 gate 的寫入豁免內；`skills\**\hooks\hooks.json` 同理。讀碼＋Codex 以記憶體模擬兩平台 `decide()`（旗標開、無憑證）：寫入 `dev-mods/…/plugin.json`、`hooks.json`、`register.js` 都放行。Claude 端是否真的載入並執行未 live。 | **未處理**。順序：先 live 確認「超級模式開、無憑證、auto mode」下寫 mod 是否不被擋，再決定要不要把 `~/.claude/dev-mods/` 列入 gate 的安全關鍵路徑。gate 的定位不是安全邊界，這是自律提醒的缺口，不是新的越權。 |
+| <a id="CODEX-CONFIG-FLAG-DEPRECATED"></a>**`CODEX-CONFIG-FLAG-DEPRECATED`**（低） | 稽核 D7：0.175.0 起 `-c/--config` 標為棄用，只接受凍結清單內的舊鍵。wrapper 用到的 `memories.*`、`project_root_markers` 都在清單內。CONFIRMED（PR＋0.177.4 原始碼＋`--help`）。 | **未處理，觀察**。短期不會壞；上游明講清單不再加新欄位，之後要加的控制得走專用旗標或 config 檔。 |
+| <a id="CODEX-O-FILE-PRECHECK"></a>**`CODEX-O-FILE-PRECHECK`**（低） | 稽核 D8：0.168.0 起 `-o` 輸出檔在 worker 啟動前就開檔，路徑是 symlink、reparse point 或多重硬連結時直接失敗。CONFIRMED（release）；對本 repo logs 路徑的影響是推論。 | **文件已補**（`8ded38b`：README「已知的坑」）。腳本未改。 |
+| <a id="QUOTA-REGEX-SPEND-LIMIT"></a>**`QUOTA-REGEX-SPEND-LIMIT`**（低） | 稽核 D8：API 的 spend-limit 文案不在配額 regex 內，命中不了就不會回 exit 42。上游 `rust-v0.177.4` 的 `codex-rs/protocol/src/error.rs`（`APISpendLimitExceeded`）是「Your API {key\|project\|organization} has reached its spend limit.」，三種 scope 都不含 `usage limit`、`quota`、`429`。只影響 API key 登入。CONFIRMED（2026-12-15 以 GitHub API 讀該 tag 的原始碼，並用實際 regex 逐句測過）。 | **已修（2026-12-15）**：兩平台的配額 regex 加 `spend limit`（`codex-consult.sh` 的 `quota_re`、`codex-consult.ps1` 的 `$quotaRe`）。macOS：`exit-code-contract.smoke.sh` 新增 9 項（三種 scope 的錯誤行 → exit 42＋哨兵；同一句不在錯誤行上只附提示），修正前 7 項失敗，修正後 `pass=36 fail=0`（bash 5.3.20 與 `/bin/bash` 3.2.57 各跑一次）。Windows：`exit-code-contract.tests.ps1` 新增 6 項，`$expected` 的常數 47 → 53；兩個 `.ps1` 在沒有 PowerShell 的 Mac 上寫成，登錄時尚未執行，靠 PR 的 Windows CI 驗。**未補**：同一個檔另有四句額度類文案也不命中——「Your workspace is out of credits.」開頭的兩句、「You hit your spend cap set …」開頭的兩句（workspace 的 credits 用完，或 spend cap 到頂）。這四句不在稽核範圍內，要不要補由使用者裁決。分類器整體的精度缺口另見 [`QUOTA-CLASSIFIER`](#QUOTA-CLASSIFIER)。 |
+| <a id="REVIEW-INPUT-UNTRACKED"></a>**`REVIEW-INPUT-UNTRACKED`**（中） | 審查輸入原本限「`_last.txt`＋`git diff`」並禁止全檔重讀，會漏掉未追蹤的新檔與已 staged 的內容。CONFIRMED（讀文）。 | **已修**（`8ded38b`）：兩平台 `SKILL.md` 核心規則第 6 條與 `orchestration.md` 的審查分級表改成先核對 worker 最終回覆、`git status`（含未追蹤與已 staged 的檔）與完整變更集合。 |
+| <a id="VERDICT-LINE-VS-MINCHARS"></a>**`VERDICT-LINE-VS-MINCHARS`**（低～中） | 範本要求首行理由 20 字內，`lib/consult-answer.js` 要求整份至少 40 個字母或數字；只回一行就 exit 43、整趟諮詢白跑。CONFIRMED（Codex 直接呼叫兩平台 `testConsultAnswer()`＋主線讀碼）。 | **已修**（`03b70ca`，PR [#16](https://github.com/rockon8765/Codex-for-CC/pull/16)）：兩平台 `orchestration.md` §3.5 的範本補上「第二行起照上面的要求逐題寫出分析，不要只回一行」，並說明長度門檻。驗證器沒有改。 |
+| <a id="RECOVERY-MESSAGE-LOOPS"></a>**`RECOVERY-MESSAGE-LOOPS`**（中） | 照 hook 拒絕訊息做會繞圈或被誤導的三種情況（路徑含 `&`、`file_path` 含 `.` 段、未列名的 MCP 寫入）；MCP 拒絕訊息建議「關模式或加白名單」，可能被照字面當成授權。CONFIRMED（Codex 模擬）；主線未重跑。 | **部分處理**（`8ded38b`）：兩平台 `orchestration.md` §3.5 新增 8 列復原表。這三種情況的 hook 拒絕訊息沒有改，MCP 那一則仍寫「請關閉超級模式、或把此工具加入…白名單後重試」。另一件事不要混在一起：無憑證的拒絕訊息在 `f228175`（PR [#16](https://github.com/rockon8765/Codex-for-CC/pull/16)）改成先查狀態、不是自己開的超級模式不要關，那是 [`GATE-SCOPE-SHARED-STATE`](#GATE-SCOPE-SHARED-STATE) 的誘因修正，不涵蓋這三種情況。 |
+| <a id="UNTRUSTED-DIR-PROJECT-CONFIG"></a>**`UNTRUSTED-DIR-PROJECT-CONFIG`**（低～中） | 0.169.0 起未信任目錄不載入專案層 config 與專案 MCP，跨 repo 派工時行為會變。CONFIRMED（release）。 | **未處理**：現行 `SKILL.md`、`orchestration.md`、README 都沒有記載。不要自動補 `--trust`。 |
+
+### B. 既有項目更新（稽核 §6.3）
+
+| ID | 12/14 更新 | 來源 |
+|---|---|---|
+| [`CC-MODS-GATE-OVERRIDE`](#CC-MODS-GATE-OVERRIDE) | 「只有 managed settings 的 hook 是最終決定」過於簡化。現況：內建 guard `sec-default@builtin` 載入時（預設條件：managed settings、`managed-mcp.json`，或該 session 以 Team／Enterprise 帳號 `/login`），mod 的 `tool.check` 核准推翻不了任何 settings 檔的 PreToolUse 擋下；`tool.call` 不呼叫 `next` 的短路仍成立。兩平台 `orchestration.md` 已照這個現況改寫（`8ded38b`）。 | 稽核 D5 |
+| [`CC-NOBASH-FAILCLOSED`](#CC-NOBASH-FAILCLOSED) | 補記 Claude Code 2.1.309（`shell: "powershell"` 不再改變失敗語義），以及 2.1.309／2.1.316 修正「在 PowerShell 跑的 hook exit 2 不擋」；後者與本 gate 的關係未驗。 | 稽核 §0、§6.3 |
+| `E1`／[`E2`](#E2)／[`EXEC-NO-SUBAGENTS`](#EXEC-NO-SUBAGENTS) | Codex CLI 0.177.4 與 gpt-6.3-astra 下重測，結果與 10/17 相同。`features.multi_agent` 已棄用；`agents.enabled=false` 是官方文件唯一的關閉方式。consult／exec 要不要帶它仍交使用者裁決，本輪不重新裁決。 | 稽核 §4.3、§6.3 |
+| `E13` | gpt-6.3-astra／`ultra` 的 consult 有 9 份樣本，9.2–16.4 分鐘，全部超過前景 timeout 的 6 分鐘。多份同時起跑，單跑耗時未隔離。 | 稽核 D3、§4.4 |
+| `E14` | `codex exec review` 搭 `--output-schema` 在 0.176.0 由「接受但忽略」改為報錯。兩平台 `orchestration.md` 已訂正（`8ded38b`）。 | 稽核 D8 |
+| `E4` | 0.174.0（PR #64013）修了 PowerShell `-Command` 的一種退出碼問題；它與 #54072 的關聯是從日期推的、未證實，`pwsh` 的 #48183 仍 open。Windows 的 fail-open 不能視為已修。 | 稽核 §3.2 |
+| [`REQUIREMENTS-SANDBOX-OVERRIDE`](#REQUIREMENTS-SANDBOX-OVERRIDE)、[`WIN-SANDBOX-MULTILINE`](#WIN-SANDBOX-MULTILINE) | 上游 issue 仍 open，無變化。 | 稽核 §0、§6.3 |
+| 10/17 稽核的提案「改讀 `mcp_server.source`」 | `built_in` 欄位的形狀未確認，暫緩。 | 稽核 §6.3 |
+
+### C. 稽核 §5 尚未執行的部分
+
+- **第 3 批第 6 項**（「授權內裁量」改寫、「工具持續性」加停止條件、自驗去重）：沒有量測，等有小型 eval 再動。
+- **第 4 批第 2 項**：見 [`CC-DEVMODS-EXEMPT-PATH`](#CC-DEVMODS-EXEMPT-PATH)，先 live 驗證。
+- **量測後再議**：consult 前景／背景、effort、`agents.enabled` 的比較；approval 與 rules 的隔離策略。
+- **交使用者裁決**：consult／exec 是否帶 `-c agents.enabled=false`、consult 是否固定 effort 或一律背景執行；全域規則片段「失敗處理」段的瘦身（會動到 `~/.claude/CLAUDE.md`）。
+
 ## 已完成（留紀錄，避免重複開題）
 
 | 項目 | 處置 |
