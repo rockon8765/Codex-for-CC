@@ -323,6 +323,25 @@ try {
   Check "2f 錯誤行上的 429 → 42 + 哨兵" (($r.Code -eq 42) -and ($r.Err -match $QUOTA)) `
     ("exit=" + $r.Code + " err=" + $r.Err)
 
+  # API spend-limit 文案：Codex CLI 0.177.4 的 codex-rs/protocol/src/error.rs
+  # （APISpendLimitExceeded）是 "Your API {key|project|organization} has reached its spend limit."，
+  # 三種 scope 都不含 usage limit／quota／429，要靠 spend limit 這個詞命中。
+  foreach ($scope in @('key', 'project', 'organization')) {
+    $r = Invoke-Sut -Target $consult -Params $consultArgs `
+      -StdoutText "" -StderrText ("ERROR: Your API " + $scope + " has reached its spend limit.") -FakeExit 7
+    Check ("2h[" + $scope + "] 錯誤行上的 spend limit → 42 + 哨兵") (($r.Code -eq 42) -and ($r.Err -match $QUOTA)) `
+      ("exit=" + $r.Code + " err=" + $r.Err)
+  }
+  # 同一句不在錯誤行上 → 只提示、不判定（與 2e 同一條規則）。
+  $spendNote = @(
+    'note: Your API key has reached its spend limit.',
+    'ERROR: plain failure'
+  ) -join "`n"
+  $r = Invoke-Sut -Target $consult -Params $consultArgs -StdoutText "" -StderrText $spendNote -FakeExit 7
+  Check "2i 非錯誤行的 spend limit 不得判成配額" (-not ($r.Err -match $QUOTA)) ("err=" + $r.Err)
+  Check "2i2 仍要原樣傳回退出碼" ($r.Code -eq 7) ("exit=" + $r.Code)
+  Check "2i3 要附一句「有字樣但未據此判定」的提示" ($r.Err -match '未據此判定') ("err=" + $r.Err)
+
   # 尾端視窗：配額字樣出現在**很早**的地方、後面被大量軌跡蓋過 → 不得判定。
   # （真的額度用盡時，錯誤一定在最後才印出來。）
   $buried = (@('ERROR: usage limit reached') + (1..60 | ForEach-Object { "trace line $_" })) -join "`n"
@@ -456,8 +475,9 @@ try {
       ("命中 " + $hits.Count + " 處 (" + ($hits -join ',') + ")；改用 [Console]::Error.WriteLine")
   }
   # 案數守衛：只證明「沒少跑案」，**不證明案子有牙齒**（刪 stimulus 留 assertion 的 mutant 案數不變）。
-  # 公式：§2 固定 2 案 + §1 每 profile 7 案 + §2 4 案 + §3a 1 案 + §3 每 profile 3 案 + §4 6 案 + §7 10 案。
-  $expected = 47 + 10 * $profiles.Count   # 13 原有 + §5 的 11 + §2 新增的 4（2e2/2e3/2f/2g）+ §7 的 10
+  # 公式：§2 固定 2 案 + §1 每 profile 7 案 + §2 4 案 + §3a 1 案 + §3 每 profile 3 案 + §4 6 案 + §7 10 案
+  #       + §2 的 spend limit 6 案（2h 三種 scope、2i／2i2／2i3）。
+  $expected = 53 + 10 * $profiles.Count   # 13 原有 + §5 的 11 + §2 新增的 4（2e2/2e3/2f/2g）+ §7 的 10 + spend limit 的 6
   $ran = $script:pass + $script:fail
   Check "案數守衛：實跑 $expected 案" ($ran -eq $expected) ("實跑=" + $ran + " 期望=" + $expected)
 }
