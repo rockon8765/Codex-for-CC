@@ -44,10 +44,6 @@ const FLAG_STALE_MS = 8 * 60 * 60 * 1000; // 旗標殘留自動解除門檻
 // 鑄證判準強制首行裁決；拒絕訊息不講的話，照訊息寫的簡報可能回 exit 43、整趟諮詢白跑。
 const VERDICT_HINT = "簡報結尾要明確要求 Codex 最終回覆第一行必須是 ALLOW: <理由> 或 BLOCK: <理由>，否則 exit 43、不鑄造憑證。";
 
-// 暫存根：os.tmpdir()($TMPDIR=/var/folders/...) 與 /tmp。norm() 已把 /private/tmp
-// 摺成 /tmp，因此同時涵蓋 Claude Code scratchpad(/private/tmp/claude-*) 與系統暫存。
-const TMP_ROOTS = [norm(os.tmpdir()), "/tmp"];
-
 const MUTATING_FILE_TOOLS = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
 // 會外發/排程/觸發遠端的內建工具（非 shell、非 MCP）→ 也要憑證。需同步 settings matcher。
 // ⚠ 這份清單只有在 settings 的 PreToolUse matcher 也列到該工具名時才會生效
@@ -438,7 +434,10 @@ function decide(input, testOpts) {
       "~/.claude/skills/超級模式/scripts/codex-consult.sh -d <repo> -f <brief>(一律 -f) " +
       // 不能只寫「成功後重試」：BLOCK 也是合格回覆、也會鑄證（憑證是諮詢收據，hook 不讀裁決）。
       "③先讀諮詢回覆首行的裁決：ALLOW 才重試此動作；BLOCK 就停手、向使用者回報，不要重試(BLOCK 也會鑄造憑證——憑證是諮詢收據，不是動作授權)。" +
-      "若超級模式其實已結束，跑 scripts/super-mode.sh off 解除。" +
+      // 不直接叫人跑 off：旗標與憑證是全機單一檔，沒開超級模式的 session 照舊訊息關過別人的（backlog GATE-SCOPE-SHARED-STATE）。
+      "若你認為超級模式不該擋這個 session：先跑不帶參數的 scripts/super-mode.sh 查狀態與 scope。" +
+      "只有這個 session 自己開的超級模式已經收尾，才跑 scripts/super-mode.sh off；" +
+      "不是這個 session 開的(scope 是別的專案，或你沒跑過 on)就不要關——off 會清掉全機共用的旗標與憑證、中斷別的 session——改為向使用者回報。" +
       "（連續諮詢失敗 ≥2 次、或看到 CONSULT_UNAVAILABLE_QUOTA，請直接向使用者回報，勿再重試。）",
   };
   } catch (e) {

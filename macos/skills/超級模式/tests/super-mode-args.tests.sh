@@ -147,6 +147,14 @@ chk  "5i 旗標第一行＝scope"         "$(first_line "$flag")" "$proj"
 chkm "5j 印 scope"                 "$OUT" "super mode: ON  (scope=${proj})" 1
 run status
 chkm "5k status 印 ON 與 scope"    "$OUT" "super mode: ON  (scope=${proj};" 1
+# age 顯示到小數一位（與 Windows 的 {0:N1} 等價）：整數小時會把 7 小時 50 分顯示成 7h，
+# 而 SKILL §0 要靠它判斷「接近 8 小時」。470 分鐘＝7.83 小時，四捨五入與捨去都是 7.8，不踩中點。
+touch -t "$(date -v-470M +%Y%m%d%H%M.%S)" "$flag"
+run status
+chkm "5u status 的 age 帶小數一位"  "$OUT" "; age 7.8h;" 1
+run on --scope "$proj"
+run status
+chkm "5v 重跑 on 後 age 歸零"       "$OUT" "; age 0.0h;" 1
 run on -s "$other"
 chk  "5l on -s rc=0"              "$RC" "0"
 chk  "5m 旗標第一行＝新 scope"       "$(first_line "$flag")" "$other"
@@ -181,7 +189,7 @@ for spec in "cleanup extra" "cleanup --dryrun" "cleanup --dry-run extra" "cleanu
 done
 chkm "6z usage 列出 cleanup [--dry-run]"       "$ERR" "cleanup [--dry-run]" 1
 
-EXPECTED_CHECKS=113  # §1 7×3 + §2 4 + §3 3×4 + §4 5×4 + §5 20 + §6 7×5+1；只證明「沒少跑案」
+EXPECTED_CHECKS=115  # §1 7×3 + §2 4 + §3 3×4 + §4 5×4 + §5 22 + §6 7×5+1；只證明「沒少跑案」
 total=$((pass+fail))
 if [ "$total" -ne "$EXPECTED_CHECKS" ]; then
   fail=$((fail+1)); failed="$failed

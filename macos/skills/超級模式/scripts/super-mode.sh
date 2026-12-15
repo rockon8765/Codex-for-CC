@@ -168,14 +168,18 @@ case "${1:-status}" in
   status)
     [ "$#" -le 1 ] || usage_exit "status 不接受其他參數"
     if [ -f "$flag" ]; then
-      age_h=$(( ( $(date +%s) - $(stat -f %m "$flag") ) / 3600 ))   # BSD stat（macOS）
+      age_s=$(( $(date +%s) - $(stat -f %m "$flag") ))   # BSD stat（macOS）
+      [ "$age_s" -ge 0 ] || age_s=0   # mtime 在未來（時鐘被調過）→ 當 0，免得印出負的小數
+      # 小數一位、四捨五入（與 Windows 版的 {0:N1} 等價）。整數小時會把 7 小時 59 分顯示成 7h，
+      # 而續作時要靠這個數字判斷離 8 小時還有多遠（SKILL §0）。
+      age_t=$(( (age_s * 10 + 1800) / 3600 ))
       first="$(head -n1 "$flag" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
       if [ -n "$first" ] && [ "${first#/}" != "$first" ]; then
         scope_msg="scope=$first"
       else
         scope_msg="scope=GLOBAL"
       fi
-      echo "super mode: ON  ($scope_msg; age ${age_h}h; 超過 8h 會被 hook 視為殘留自動解除)"
+      echo "super mode: ON  ($scope_msg; age $((age_t / 10)).$((age_t % 10))h; 超過 8h 會被 hook 視為殘留自動解除)"
     else
       echo "super mode: OFF"
     fi
