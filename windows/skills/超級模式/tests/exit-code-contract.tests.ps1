@@ -342,6 +342,33 @@ try {
   Check "2i2 仍要原樣傳回退出碼" ($r.Code -eq 7) ("exit=" + $r.Code)
   Check "2i3 要附一句「有字樣但未據此判定」的提示" ($r.Err -match '未據此判定') ("err=" + $r.Err)
 
+  # workspace 額度文案：Codex CLI 0.177.4 的 codex-rs/protocol/src/error.rs
+  # （UsageLimitReachedError 的 Display）在 workspace 的 credits 用完或 spend cap 到頂時
+  # 印下面四句，不是 "You've hit your usage limit" 那一組，四句都不含 usage limit／quota／429。
+  # 靠 out of credits、spend cap 這兩個詞命中。
+  $workspaceMsgs = @(
+    'Your workspace is out of credits. Add credits to continue.',
+    'Your workspace is out of credits. Ask your workspace owner to refill in order to continue.',
+    'You hit your spend cap set in your workspace. Increase your spend cap to continue.',
+    'You hit your spend cap set by the owner of your workspace. Ask an owner to increase your spend cap to continue.'
+  )
+  for ($i = 0; $i -lt $workspaceMsgs.Count; $i++) {
+    $r = Invoke-Sut -Target $consult -Params $consultArgs `
+      -StdoutText "" -StderrText ("ERROR: " + $workspaceMsgs[$i]) -FakeExit 7
+    Check ("2j[" + ($i + 1) + "] 錯誤行上的 workspace 額度文案 → 42 + 哨兵") (($r.Code -eq 42) -and ($r.Err -match $QUOTA)) `
+      ("exit=" + $r.Code + " err=" + $r.Err)
+  }
+  # 兩個詞都不在錯誤行上 → 只提示、不判定。
+  $workspaceNote = @(
+    'note: Your workspace is out of credits. Add credits to continue.',
+    'note: You hit your spend cap set in your workspace.',
+    'ERROR: plain failure'
+  ) -join "`n"
+  $r = Invoke-Sut -Target $consult -Params $consultArgs -StdoutText "" -StderrText $workspaceNote -FakeExit 7
+  Check "2k 非錯誤行的 workspace 額度文案不得判成配額" (-not ($r.Err -match $QUOTA)) ("err=" + $r.Err)
+  Check "2k2 仍要原樣傳回退出碼" ($r.Code -eq 7) ("exit=" + $r.Code)
+  Check "2k3 要附一句「有字樣但未據此判定」的提示" ($r.Err -match '未據此判定') ("err=" + $r.Err)
+
   # 尾端視窗：配額字樣出現在**很早**的地方、後面被大量軌跡蓋過 → 不得判定。
   # （真的額度用盡時，錯誤一定在最後才印出來。）
   $buried = (@('ERROR: usage limit reached') + (1..60 | ForEach-Object { "trace line $_" })) -join "`n"
@@ -476,8 +503,9 @@ try {
   }
   # 案數守衛：只證明「沒少跑案」，**不證明案子有牙齒**（刪 stimulus 留 assertion 的 mutant 案數不變）。
   # 公式：§2 固定 2 案 + §1 每 profile 7 案 + §2 4 案 + §3a 1 案 + §3 每 profile 3 案 + §4 6 案 + §7 10 案
-  #       + §2 的 spend limit 6 案（2h 三種 scope、2i／2i2／2i3）。
-  $expected = 53 + 10 * $profiles.Count   # 13 原有 + §5 的 11 + §2 新增的 4（2e2/2e3/2f/2g）+ §7 的 10 + spend limit 的 6
+  #       + §2 的 spend limit 6 案（2h 三種 scope、2i／2i2／2i3）
+  #       + §2 的 workspace 額度文案 7 案（2j 四句、2k／2k2／2k3）。
+  $expected = 60 + 10 * $profiles.Count   # 13 原有 + §5 的 11 + §2 新增的 4（2e2/2e3/2f/2g）+ §7 的 10 + spend limit 的 6 + workspace 額度文案的 7
   $ran = $script:pass + $script:fail
   Check "案數守衛：實跑 $expected 案" ($ran -eq $expected) ("實跑=" + $ran + " 期望=" + $expected)
 }
