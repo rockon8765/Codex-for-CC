@@ -567,7 +567,7 @@ if ($code -eq 0) {
   # ⚠️ 這兩條 regex 必須與 POSIX 版**語意等價**（repo 規約：Windows／macOS 行為等價）。
   #    數字用「兩側非英數」圍界：`\b401\b` 在 `auth401beta` 不命中，POSIX 若寫成
   #    `[^0-9]` 圍界就會命中 —— 那就是兩邊判準漂掉（2026-08-19 Codex 舉的例子）。
-  $quotaRe = '(?i)usage limit|rate limit|spend limit|(^|[^0-9A-Za-z])429([^0-9A-Za-z]|$)|quota|not logged in|unauthorized|(^|[^0-9A-Za-z])401([^0-9A-Za-z]|$)'
+  $quotaRe = '(?i)usage limit|rate limit|spend limit|spend cap|out of credits|(^|[^0-9A-Za-z])429([^0-9A-Za-z]|$)|quota|not logged in|unauthorized|(^|[^0-9A-Za-z])401([^0-9A-Za-z]|$)'
   # 錯誤行 = 行首（可有空白）接 ERROR，後面是非英數或行尾。`ERRORS` 不算、`ERROR-` 算。
   $errLineRe = '(?i)^\s*ERROR([^0-9A-Za-z]|$)'
   $tailLines = @()
