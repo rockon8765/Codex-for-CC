@@ -91,7 +91,7 @@ if [ -n "$missing" ]; then
 fi
 
 pass=0; fail=0; failed=""
-EXPECTED_CHECKS=36   # 只證明「沒少跑案」，不證明案子有牙齒
+EXPECTED_CHECKS=47   # 只證明「沒少跑案」，不證明案子有牙齒
 
 chk() {
   if [ "$2" = "$3" ]; then pass=$((pass+1)); else
@@ -194,6 +194,30 @@ chkm "4l 非錯誤行的 spend limit 不得判成配額" "$ERR" "CONSULT_UNAVAIL
 chk  "4m 仍要原樣傳回退出碼"                "$RC" "7"
 chkm "4n 要附「未據此判定」的提示"          "$ERR" "未據此判定" 1
 
+# workspace 額度文案：Codex CLI 0.177.4 的 codex-rs/protocol/src/error.rs
+# （UsageLimitReachedError 的 Display）在 workspace 的 credits 用完或 spend cap 到頂時
+# 印下面四句，不是「You've hit your usage limit」那一組，四句都不含 usage limit／quota／429。
+# 靠 out of credits、spend cap 這兩個詞命中。
+i=0
+for msg in \
+  "Your workspace is out of credits. Add credits to continue." \
+  "Your workspace is out of credits. Ask your workspace owner to refill in order to continue." \
+  "You hit your spend cap set in your workspace. Increase your spend cap to continue." \
+  "You hit your spend cap set by the owner of your workspace. Ask an owner to increase your spend cap to continue."
+do
+  i=$((i+1))
+  run 7 "" "ERROR: $msg"
+  chk  "4o[$i] 錯誤行上的 workspace 額度文案 → 42" "$RC" "42"
+  chkm "4p[$i] workspace 額度文案的哨兵在 stderr" "$ERR" "CONSULT_UNAVAILABLE_QUOTA" 1
+done
+# 兩個詞都不在錯誤行上 → 只提示、不判定。
+run 7 "" "note: Your workspace is out of credits. Add credits to continue.
+note: You hit your spend cap set in your workspace.
+ERROR: plain failure"
+chkm "4q 非錯誤行的 workspace 額度文案不得判成配額" "$ERR" "CONSULT_UNAVAILABLE_QUOTA" 0
+chk  "4r 仍要原樣傳回退出碼"                      "$RC" "7"
+chkm "4s 要附「未據此判定」的提示"                "$ERR" "未據此判定" 1
+
 echo "§4c 大量輸出：判準不得因 SIGPIPE 而靜默失效"
 # 40 行 x 約 10KB，每行都是 quota ERROR。舊寫法（printf | grep -q）在 pipefail 之下
 # 會因為 grep 提早關管線讓 printf 得 141，整條 pipeline 非零 → if 判 false → 漏判。
@@ -263,7 +287,7 @@ if [ -z "$trigger_locale" ]; then
     # ⚠️ **不要**補假的 PASS 讓尾行維持 22/0 —— 自動化入口只讀摘要，補了就分不出
     #    「跑完 22 案」與「跳過 locale 維度」。改成降低期望案數，並在**摘要行**留標記。
     locale_skipped=1
-    EXPECTED_CHECKS=33
+    EXPECTED_CHECKS=44
   else
     echo "  FAIL  找不到 charmap 非 ASCII 的 locale ⇒ locale 維度無法驗證。"
     echo "        這是 hard fail 而不是 skip：靜靜略過會讓「全綠」失去意義。"
