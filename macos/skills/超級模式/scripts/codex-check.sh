@@ -86,11 +86,39 @@ fi
 #               （堵「parser 壞掉 → EMPTY → --update-baseline 一鍵洗白」的門，Codex 諮詢 2026-07-16）；
 # EMPTY       = rc=0 且原始輸出為空 —— 大概率真的沒有（與非空 baseline 比對時仍走歧義警示）。
 # features 例外：只要解析到表（含全 false）即 OK，items=enabled=true 清單 → true→false 翻轉呈現為真漂移。
+# codex <plugin|mcp|features> list 的共用呼叫：有時限，逾時就中止、丟棄輸出、回 142（呼叫端當查詢失敗）。
+# 為什麼要時限（2026-12-22）：plugin list 會向遠端抓外掛清單，連線一直不回時原本會無限等，畫面上也沒有任何輸出。
+# 不能沿用 npm 那段的 `alarm; exec`：codex 是 node 再叫起原生執行檔，SIGALRM 只殺 node，留下的子行程握著管線，
+# $(…) 照樣等到它結束。所以放進自己的行程群組，逾時或被中斷都整組殺掉。
+# CODEX_CHECK_LIST_TIMEOUT_SEC 是測試接縫；不是 1–9999 的整數就用預設值。
+list_timeout=60
+case "${CODEX_CHECK_LIST_TIMEOUT_SEC:-}" in
+  ''|0*|*[!0-9]*|?????*) ;;
+  *) list_timeout="$CODEX_CHECK_LIST_TIMEOUT_SEC" ;;
+esac
+codex_list() {  # codex_list <plugin|mcp|features>
+  perl -e '
+    my $t = shift;
+    my $pid = fork();
+    exit 127 unless defined $pid;
+    if (!$pid) { setpgrp(0, 0); exec @ARGV; exit 127; }
+    my $stop = sub { kill "KILL", -$pid; waitpid($pid, 0); exit $_[0]; };
+    $SIG{ALRM} = sub { $stop->(142) };
+    $SIG{INT} = $SIG{TERM} = $SIG{HUP} = sub { $stop->(130) };
+    alarm $t;
+    waitpid($pid, 0);
+    exit(($? & 127) ? 128 + ($? & 127) : $? >> 8);
+  ' "$list_timeout" codex "$1" list </dev/null 2>/dev/null
+}
+list_note() {  # list_note <rc>：逾時才有內容
+  [ "$1" -ne 142 ] || printf '%s' "：超過 ${list_timeout} 秒沒有回應，已中止；多半是連線問題，稍後重跑"
+}
+
 collect_capability_snapshot() {
   local raw rc raw_n unk rf cfg cfg_raw
 
   cap_plugins_items=""; cap_plugins_status="FAILED"
-  raw="$(codex plugin list 2>/dev/null)"; rc=$?
+  raw="$(codex_list plugin)"; rc=$?; cap_plugins_note="$(list_note "$rc")"
   if [ "$rc" -eq 0 ]; then
     # rawN 排除已知 boilerplate（零外掛訊息 'No ...'、Marketplace 前導/路徑行、表頭）：
     # 乾淨機器零外掛屬 EMPTY 而非 UNPARSEABLE，否則新機永遠建不了 baseline（2026-07-16 真 codex 實測）。
@@ -113,7 +141,7 @@ collect_capability_snapshot() {
   fi
 
   cap_mcp_items=""; cap_mcp_status="FAILED"
-  raw="$(codex mcp list 2>/dev/null)"; rc=$?
+  raw="$(codex_list mcp)"; rc=$?; cap_mcp_note="$(list_note "$rc")"
   if [ "$rc" -eq 0 ]; then
     # 'No MCP servers configured...' 屬零項 boilerplate → 排除於解析與 rawN（乾淨機器走 EMPTY）
     raw_n="$(printf '%s\n' "$raw" | awk '
@@ -138,7 +166,7 @@ collect_capability_snapshot() {
   fi
 
   cap_features_items=""; cap_features_status="FAILED"; cap_features_flags=""
-  raw="$(codex features list 2>/dev/null)"; rc=$?
+  raw="$(codex_list features)"; rc=$?; cap_features_note="$(list_note "$rc")"
   if [ "$rc" -eq 0 ]; then
     raw_n="$(printf '%s\n' "$raw" | awk '
       /^[[:space:]]*$/ {next}
@@ -205,21 +233,21 @@ show_capability_surface() {
   local n items hot hot_on f v
   echo "=== Codex worker 能力面（唯讀盤點）==="
 
-  if [ "$cap_plugins_status" = "FAILED" ]; then echo "啟用外掛: (查詢失敗)"
+  if [ "$cap_plugins_status" = "FAILED" ]; then echo "啟用外掛: (查詢失敗${cap_plugins_note})"
   elif [ "$cap_plugins_status" = "UNPARSEABLE" ]; then echo "啟用外掛: (UNPARSEABLE -- 有輸出但解析 0 筆，疑升級改了輸出格式，請人工確認)"
   else
     n="$(count_list "$cap_plugins_items")"; items="$(join_list "$cap_plugins_items" ', ')"
     echo "啟用外掛 (${n}): ${items:-(無)}"
   fi
 
-  if [ "$cap_mcp_status" = "FAILED" ]; then echo "MCP servers: (查詢失敗)"
+  if [ "$cap_mcp_status" = "FAILED" ]; then echo "MCP servers: (查詢失敗${cap_mcp_note})"
   elif [ "$cap_mcp_status" = "UNPARSEABLE" ]; then echo "MCP servers: (UNPARSEABLE -- 有輸出但無法解析/state 全 '?'，疑格式失真，請人工確認)"
   else
     n="$(count_list "$cap_mcp_items")"; items="$(join_list "$cap_mcp_items" ', ')"
     echo "MCP servers (${n}): ${items:-(無)}"
   fi
 
-  if [ "$cap_features_status" = "FAILED" ]; then echo "features: (查詢失敗)"
+  if [ "$cap_features_status" = "FAILED" ]; then echo "features: (查詢失敗${cap_features_note})"
   elif [ "$cap_features_status" = "UNPARSEABLE" ]; then echo "features: (UNPARSEABLE -- 有輸出但解析 0 筆，疑升級改了輸出格式，請人工確認)"
   else
     # 「列出所有 enabled=true 的 feature」而非比對固定白名單：升級新增的 stable/true 能力面
@@ -414,6 +442,7 @@ invoke_baseline_check() {
 
 # 能力面盤點＋baseline 比對無模型推理、成本低 → 放在 24h 快取檢查之前，每次呼叫都跑（貴的 smoke test 仍走快取）。
 # ⚠️ 頂層是 set -euo pipefail；盤點大量用 codex 子指令 + grep(無匹配回 1)，先關 -e/pipefail 再還原。
+echo "codex-check: 盤點能力面中（外掛清單要連線查詢，每段最長等 ${list_timeout} 秒）"
 set +e; set +o pipefail
 collect_capability_snapshot
 show_capability_surface

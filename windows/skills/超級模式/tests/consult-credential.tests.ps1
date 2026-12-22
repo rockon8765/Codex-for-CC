@@ -186,6 +186,21 @@ exit /b 0
     Check "10b 假哨兵 → 不鑄造" (-not (Test-Path -LiteralPath $token)) "假判準竟然鑄了憑證"
   } finally { $env:SUPER_MODE_NODE = $oldNode }
 
+  Write-Output "`n§10b node 跑不起來時，45 的訊息要附上它的 stderr（2026-12-22）"
+  $deadNode = Join-Path $root "dead-node.cmd"
+  @'
+@echo off
+(echo.)1>&2
+echo dyld[1]: Library not loaded: libicui18n.74.dylib 1>&2
+exit /b 134
+'@ | Set-Content -LiteralPath $deadNode -Encoding ascii
+  $oldNode = $env:SUPER_MODE_NODE
+  $env:SUPER_MODE_NODE = $deadNode
+  try {
+    $r = Run-Consult ("ALLOW: 可以`n" + $long) 0 @()
+    Check "10c node 跑不起來 → 45，訊息含它的 stderr" (($r.Code -eq 45) -and ($r.Err -match 'node 的 stderr（原文）：.*Library not loaded')) ("exit=" + $r.Code + " err=" + $r.Err)
+  } finally { $env:SUPER_MODE_NODE = $oldNode }
+
   Write-Output "`n§11 路徑含空白（2026-08-18 補：Start-Process -ArgumentList 會拆掉 argv 邊界）"
   $spaceHome = Join-Path $root "home with space"
   New-Item -ItemType Directory -Path (Join-Path $spaceHome ".claude") -Force | Out-Null

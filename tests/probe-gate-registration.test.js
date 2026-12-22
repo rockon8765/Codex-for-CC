@@ -254,7 +254,8 @@ for (const c of CASES) {
 
   const r = spawnSync(process.execPath, [stageProbe(c, home)].concat(c.args || []), {
     encoding: "utf8",
-    env: Object.assign({}, process.env, { HOME: home, USERPROFILE: home }),
+    // 清掉 CLAUDE_CONFIG_DIR：設了它，probe 會去讀別的目錄，案例整批假紅（另外兩支測試同樣處理）。
+    env: Object.assign({}, process.env, { HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: "" }),
   });
   const out = (r.stdout || "") + (r.stderr || "");
   const problems = [];

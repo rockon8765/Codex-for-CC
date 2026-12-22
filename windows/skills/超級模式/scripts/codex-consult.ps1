@@ -162,8 +162,8 @@ function Resolve-NodeExe {
 }
 
 function Invoke-Validator([string]$nodeExe, [string]$answerFile, [string[]]$extraArgs) {
-  $outFile = Join-Path $env:TEMP ("consult_v_out_{0}.txt" -f ([guid]::NewGuid().ToString('N')))
-  $errFile2 = Join-Path $env:TEMP ("consult_v_err_{0}.txt" -f ([guid]::NewGuid().ToString('N')))
+  $so = New-Object System.Collections.Generic.List[string]
+  $se = New-Object System.Collections.Generic.List[string]
   $prevEap = $ErrorActionPreference
   try {
     # ⚠️ 2026-08-18：原本用 `Start-Process -ArgumentList $argv`。那個 API **不保留 argv 邊界**
@@ -173,14 +173,16 @@ function Invoke-Validator([string]$nodeExe, [string]$answerFile, [string[]]$extr
     # ⚠️ 5.1 會把 native command 的 stderr 包成 NativeCommandError 的 ErrorRecord；
     #    若外層是 $ErrorActionPreference='Stop' 就會變成終止性例外。這裡本地降成 Continue。
     $ErrorActionPreference = 'Continue'
-    & $nodeExe $validatorPath --answer-file $answerFile @extraArgs 1> $outFile 2> $errFile2
+    # stderr 逐筆取 Exception.Message（＝node 寫的那一行）。5.1 用 2> 導到檔案會夾進位置與 CategoryInfo，
+    # 把真正的原因擠到截短範圍外。
+    & $nodeExe $validatorPath --answer-file $answerFile @extraArgs 2>&1 | ForEach-Object {
+      if ($_ -is [System.Management.Automation.ErrorRecord]) { $se.Add([string]$_.Exception.Message) }
+      else { $so.Add([string]$_) }
+    }
     $code = $LASTEXITCODE
-    $so = if (Test-Path $outFile) { [System.IO.File]::ReadAllText($outFile) } else { "" }
-    $se = if (Test-Path $errFile2) { [System.IO.File]::ReadAllText($errFile2) } else { "" }
-    return @{ Code = $code; Out = $so; Err = $se }
+    return @{ Code = $code; Out = ($so -join "`n"); Err = ($se -join "`n") }
   } finally {
     $ErrorActionPreference = $prevEap
-    Remove-Item -LiteralPath $outFile, $errFile2 -Force -ErrorAction SilentlyContinue
   }
 }
 
@@ -191,6 +193,15 @@ function Test-ValidatorSentinel($r) {
   $lines = @($r.Out -split "`r?`n" | Where-Object { $_.Trim() -ne "" })
   if ($lines.Count -ne 1) { return $false }
   return ($lines[0] -cmatch '^CONSULT-ANSWER-OK (?:discussion|json|verdict (?:ALLOW|BLOCK))$')
+}
+
+# 判準跑不起來時附上 node 自己的 stderr（例如 dyld: Library not loaded），否則訊息只會把人指向判準模組。
+# 收成一行再截短：node 的錯誤常在前幾行的堆疊位置之後。
+function Get-ValidatorErrNote([string]$text) {
+  $s = ("$text" -replace '[\s\x00-\x1f\x7f]+', ' ').Trim()
+  if (-not $s) { return '' }
+  if ($s.Length -gt 300) { $s = $s.Substring(0, 300) + '…' }
+  return ' node 的 stderr（原文）：' + $s
 }
 
 function Assert-ValidatorUsable([string]$nodeExe) {
@@ -217,9 +228,9 @@ function Assert-ValidatorUsable([string]$nodeExe) {
     $rg = Invoke-Validator $nodeExe $good @()
     $rb = Invoke-Validator $nodeExe $bad @()
     if ($rg.Code -ne 0 -or -not (Test-ValidatorSentinel $rg)) {
-      throw "好樣本沒通過（exit=$($rg.Code) stdout=$($rg.Out.Trim())）"
+      throw ("好樣本沒通過（exit=$($rg.Code) stdout=$($rg.Out.Trim())）" + (Get-ValidatorErrNote $rg.Err))
     }
-    if ($rb.Code -ne 43) { throw "壞樣本沒被擋（exit=$($rb.Code)）—— 判準可能是空的或被替換" }
+    if ($rb.Code -ne 43) { throw ("壞樣本沒被擋（exit=$($rb.Code)）—— 判準可能是空的或被替換" + (Get-ValidatorErrNote $rb.Err)) }
   } finally {
     Remove-Item -LiteralPath $good, $bad -Force -ErrorAction SilentlyContinue
   }
@@ -512,7 +523,7 @@ if ($code -eq 0) {
     }
     # exit 0 但沒有哨兵 = 判準沒真的跑（空模組／被截斷／被 shim 掉的 node 都會自然 exit 0）。
     [Console]::Error.WriteLine("CONSULT_VALIDATOR_UNAVAILABLE: 判準回了 exit $($v.Code) 但沒有預期的成功哨兵" +
-      "（stdout='$($v.Out.Trim())'）。未鑄造憑證，**既有憑證未變**。transcript: $log")
+      "（stdout='$($v.Out.Trim())'）。未鑄造憑證，**既有憑證未變**。transcript: $log" + (Get-ValidatorErrNote $v.Err))
     exit 45
   }
 

@@ -187,8 +187,8 @@ node ".\windows\skills\超級模式\tests\matcher-contract.test.js" --repo # hoo
 #   （已含 canonical-alias.test.js：真 junction／8.3 別名下的 scope 比對）
 ```
 
-> ℹ️ **`run-windows-suite.ps1` 約需 6 分鐘**（含 codex-check 的 pwsh／5.1 兩條腿，各約 2 分鐘）。
-> **工具 timeout 請給 ≥ 600000ms，或改成背景執行**，否則會在跑完前被工具中斷（步驟 3 的 `-Mode live` 同樣適用）。它用**顯式 manifest**
+> ℹ️ **`run-windows-suite.ps1` 約需 8 到 11 分鐘**（含 codex-check 的 pwsh／5.1 兩條腿，各約 2.5 到 3 分鐘）。
+> **一律用背景執行**，等看到 `SUITE_RESULT=OK`：前景 timeout 的上限 600000ms 可能不夠（步驟 3 的 `-Mode live` 同樣適用）。它用**顯式 manifest**
 > 逐支開新 process，並檢查每支的**成功 marker**——只看 exit code 會被「空輸出但 exit 0」騙過。
 > 它同時涵蓋 pwsh 7 與 WinPS 5.1 兩個 host。
 
@@ -609,7 +609,7 @@ if (Test-Path -LiteralPath $stale) { throw "安裝驗證失敗：FIX-PLAN.md 未
 > **後置條件**：`settings.json` 的 gate handler **恰 1 個**、`settings.local.json` **0 個**。
 
 - 若 `node` 不在系統 PATH——例如可攜式安裝在 `~/.local/node/bin`——
-  hook 指令開頭的 `node` 必須寫**絕對路徑**，否則 hook 會靜默不跑、gate 形同虛設。（本條原寫給 Linux 的可攜式 node 安裝；Linux 已凍結，macOS 若同樣用可攜式 node 也適用，推論。）（2026-10-17 事實訂正：依 Claude Code hooks 文件，hook 啟動失敗在預設的 `onFailure: "continue"` 下屬於 non-blocking error——動作照常執行，PreToolUse 會在 transcript 顯示 `<hook name> hook error` 提示——所以不是完全「靜默」；gate 形同虛設的結論不變。以上限 macOS／Linux：Windows 沒有 Git Bash 且 Claude Code ≥2.1.299 時，預設改為失敗即擋（見 backlog `CC-NOBASH-FAILCLOSED`），所以 Windows 在步驟 0a 要求先裝 Git for Windows；`onFailure` 欄位自 2.1.295 起才有。）
+  hook 指令開頭的 `node` 必須寫**絕對路徑**，否則 hook 會靜默不跑、gate 形同虛設。（本條原寫給 Linux 的可攜式 node 安裝；Linux 已凍結，macOS 若同樣用可攜式 node 也適用，推論。）（2026-10-17 事實訂正：依 Claude Code hooks 文件，hook 啟動失敗在預設的 `onFailure: "continue"` 下屬於 non-blocking error——動作照常執行，PreToolUse 會在 transcript 顯示 `<hook name> hook failed` 提示（2026-12-22 訂正；`hook error` 是真的被擋下時的字樣）——所以不是完全「靜默」；gate 形同虛設的結論不變。以上限 macOS／Linux：Windows 沒有 Git Bash 且 Claude Code ≥2.1.299 時，預設改為失敗即擋（見 backlog `CC-NOBASH-FAILCLOSED`），所以 Windows 在步驟 0a 要求先裝 Git for Windows；`onFailure` 欄位自 2.1.295 起才有。）
 
 > ⚠️ **不要用 `~/.claude/settings.local.json`**（2026-07-27 以前本文件的 macOS／Linux 段是這樣寫的，**那是錯的**）。
 >
@@ -950,7 +950,7 @@ elseif (Get-Entry $setf) { Remove-Item -LiteralPath $setf -Force }
 ## 解除安裝
 
 > ⚠️ **順序不可對調：先改 settings、開新 session，再刪檔。** 先刪 gate 檔的話，settings 裡那筆 hook 每次都會因為找不到檔案而失敗：
-> 有 Git Bash 時只是每次多一則 hook error 提示；沒有 Git Bash 的 Windows（Claude Code ≥2.1.299）則會擋下 Edit／Write／PowerShell 等工具，
+> 有 Git Bash 時只是每次多一則 hook failed 提示；沒有 Git Bash 的 Windows（Claude Code ≥2.1.299）則會擋下 Edit／Write／PowerShell 等工具，
 > 連要改回 settings 都做不到（backlog [`CC-NOBASH-FAILCLOSED`](backlog.md#CC-NOBASH-FAILCLOSED)）。
 > Windows 使用者日後要移除 Git for Windows，也要先做完下面第 1、2 步。
 

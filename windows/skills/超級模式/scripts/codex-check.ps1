@@ -87,13 +87,46 @@ $useLastmsg = ($helpOk -and ($helpOut -match '--output-last-message'))
 #               （堵「parser 壞掉 → EMPTY → -UpdateBaseline 一鍵洗白」的門，Codex 諮詢 2026-07-16）；
 # EMPTY       = rc=0 且原始輸出為空 —— 大概率真的沒有（與非空 baseline 比對時仍走歧義警示）。
 # features 例外：只要解析到表（含全 false）即 OK，Items=enabled=true 清單 → true→false 翻轉呈現為真漂移。
+# codex <plugin|mcp|features> list 的共用呼叫：有時限，逾時就中止整棵行程樹、丟棄輸出、當查詢失敗。
+# 為什麼要時限（2026-12-22）：plugin list 會向遠端抓外掛清單，連線一直不回時原本會無限等，畫面上也沒有任何輸出。
+# stderr 丟棄下沉 cmd 層（2>NUL）：同 help 的 PS 5.1 EAP=Stop stderr 地雷（見上）。
+# CODEX_CHECK_LIST_TIMEOUT_SEC 是測試接縫；不是 1–9999 的整數就用預設值。
+$listTimeoutSec = if ("$env:CODEX_CHECK_LIST_TIMEOUT_SEC" -match '^[1-9][0-9]{0,3}$') { [int]$env:CODEX_CHECK_LIST_TIMEOUT_SEC } else { 60 }
+function Invoke-CodexList([string]$sub) {
+  $r = @{ Lines = @(); Rc = -1; Note = '' }
+  $pr = $null
+  try {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = Join-Path ([Environment]::SystemDirectory) 'cmd.exe'
+    $psi.Arguments = '/d /s /c ""{0}" {1} list < NUL 2>NUL"' -f $codexCmd, $sub
+    # Process.Start 預設用行程的 cwd，不是 $PWD；codex 會依 cwd 讀專案設定。
+    $psi.WorkingDirectory = $ExecutionContext.SessionState.Path.CurrentFileSystemLocation.ProviderPath
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.StandardOutputEncoding = New-Object System.Text.UTF8Encoding $false
+    $pr = [System.Diagnostics.Process]::Start($psi)
+    $read = $pr.StandardOutput.ReadToEndAsync()
+    if ($read.Wait($listTimeoutSec * 1000) -and $pr.WaitForExit(5000)) {
+      $r.Lines = @($read.Result -split "`r?`n")
+      $r.Rc = $pr.ExitCode
+    }
+    else {
+      $r.Note = "：超過 $listTimeoutSec 秒沒有回應，已中止；多半是連線問題，稍後重跑"
+      # cmd → node → codex 三層，只殺 cmd 會留下還在連線的 codex；5.1 沒有 Kill(true)。
+      $null = & cmd.exe /d /c ('taskkill /T /F /PID {0} >NUL 2>NUL' -f $pr.Id)
+    }
+  }
+  catch {}
+  finally { if ($pr) { $pr.Dispose() } }
+  return $r
+}
+
 function Get-CapabilitySnapshot {
   $snap = @{}
 
-  $p = @{ Items = @(); Status = 'FAILED' }
+  $p = @{ Items = @(); Status = 'FAILED'; Note = '' }
   try {
-    # stderr 丟棄下沉 cmd 層（2>NUL）：同 help 的 PS 5.1 EAP=Stop stderr 地雷（見上）。
-    $lines = @(& cmd.exe /d /s /c ('"{0}" plugin list 2>NUL' -f $codexCmd)); $rc = $LASTEXITCODE
+    $q = Invoke-CodexList 'plugin'; $lines = $q.Lines; $rc = $q.Rc; $p.Note = $q.Note
     if ($rc -eq 0) {
       # rawN 排除已知 boilerplate（零外掛訊息 'No ...'、Marketplace 前導/路徑行、表頭）：
       # 乾淨機器零外掛屬 EMPTY 而非 UNPARSEABLE，否則新機永遠建不了 baseline（2026-07-16 真 codex 實測）。
@@ -110,9 +143,9 @@ function Get-CapabilitySnapshot {
   $p.Items = @($p.Items | Sort-Object)
   $snap['plugins'] = $p
 
-  $m = @{ Items = @(); Status = 'FAILED' }
+  $m = @{ Items = @(); Status = 'FAILED'; Note = '' }
   try {
-    $lines = @(& cmd.exe /d /s /c ('"{0}" mcp list 2>NUL' -f $codexCmd)); $rc = $LASTEXITCODE
+    $q = Invoke-CodexList 'mcp'; $lines = $q.Lines; $rc = $q.Rc; $m.Note = $q.Note
     if ($rc -eq 0) {
       # 'No MCP servers configured...' 屬零項 boilerplate → 排除於解析與 rawN（乾淨機器走 EMPTY）
       $rawN = @($lines | Where-Object { -not ([string]::IsNullOrWhiteSpace($_) -or $_ -match '^\s*Name\s' -or $_ -match '^\s*No\b') }).Count
@@ -136,9 +169,9 @@ function Get-CapabilitySnapshot {
   $m.Items = @($m.Items | Sort-Object)
   $snap['mcp'] = $m
 
-  $f = @{ Items = @(); Status = 'FAILED'; Flags = @{} }
+  $f = @{ Items = @(); Status = 'FAILED'; Flags = @{}; Note = '' }
   try {
-    $lines = @(& cmd.exe /d /s /c ('"{0}" features list 2>NUL' -f $codexCmd)); $rc = $LASTEXITCODE
+    $q = Invoke-CodexList 'features'; $lines = $q.Lines; $rc = $q.Rc; $f.Note = $q.Note
     if ($rc -eq 0) {
       $rawN = @($lines | Where-Object { -not ([string]::IsNullOrWhiteSpace($_) -or $_ -match '^\s*No\b') }).Count
       foreach ($ln in $lines) {
@@ -206,17 +239,17 @@ function Show-CapabilitySurface {
   Write-Output "=== Codex worker 能力面（唯讀盤點）==="
 
   $p = $snap['plugins']
-  if ($p.Status -eq 'FAILED') { Write-Output "啟用外掛: (查詢失敗)" }
+  if ($p.Status -eq 'FAILED') { Write-Output ("啟用外掛: (查詢失敗" + $p.Note + ")") }
   elseif ($p.Status -eq 'UNPARSEABLE') { Write-Output "啟用外掛: (UNPARSEABLE -- 有輸出但解析 0 筆，疑升級改了輸出格式，請人工確認)" }
   else { Write-Output ("啟用外掛 ({0}): {1}" -f $p.Items.Count, $(if ($p.Items.Count) { $p.Items -join ', ' } else { '(無)' })) }
 
   $m = $snap['mcp']
-  if ($m.Status -eq 'FAILED') { Write-Output "MCP servers: (查詢失敗)" }
+  if ($m.Status -eq 'FAILED') { Write-Output ("MCP servers: (查詢失敗" + $m.Note + ")") }
   elseif ($m.Status -eq 'UNPARSEABLE') { Write-Output "MCP servers: (UNPARSEABLE -- 有輸出但無法解析/state 全 '?'，疑格式失真，請人工確認)" }
   else { Write-Output ("MCP servers ({0}): {1}" -f $m.Items.Count, $(if ($m.Items.Count) { $m.Items -join ', ' } else { '(無)' })) }
 
   $f = $snap['features']
-  if ($f.Status -eq 'FAILED') { Write-Output "features: (查詢失敗)" }
+  if ($f.Status -eq 'FAILED') { Write-Output ("features: (查詢失敗" + $f.Note + ")") }
   elseif ($f.Status -eq 'UNPARSEABLE') { Write-Output "features: (UNPARSEABLE -- 有輸出但解析 0 筆，疑升級改了輸出格式，請人工確認)" }
   else {
     # 「列出所有 enabled=true 的 feature」而非比對 8 個白名單：升級新增的 stable/true 能力面
@@ -356,6 +389,7 @@ function Invoke-BaselineCheck {
 }
 
 # 能力面盤點＋baseline 比對無模型推理、成本低 → 放在 24h 快取檢查之前，每次呼叫都跑（貴的 smoke test 仍走快取）。
+Write-Output "codex-check: 盤點能力面中（外掛清單要連線查詢，每段最長等 $listTimeoutSec 秒）"
 $capSnap = Get-CapabilitySnapshot
 Show-CapabilitySurface $capSnap
 Invoke-BaselineCheck $capSnap

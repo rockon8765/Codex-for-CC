@@ -7,6 +7,7 @@
 #     或路徑段以點／空白結尾
 #     ⇒ rc≠0、不留旗標；已有的旗標不被改掉。hook 的 readScope 只認路徑形狀的值，其他值都會靜默變成全域。
 #   - 參數組合不合法（-On -Off 同傳、-Scope 沒搭配 -On、多餘引數）⇒ rc=2，既有的旗標與憑證原封不動（§5，2026-11-18）。
+#   - 旗標寫不進去／刪不掉 ⇒ rc=1，不得印 ON／OFF（§6，2026-12-22）。
 #
 # ⚠️ 兩個 host 各跑一次：pwsh 寫的旗標沒有 BOM，WinPS 5.1 有。decide() 兩種都要認得。
 # ⚠️ scope 用 %SystemRoot%：要是暫存區以外的路徑，否則會吃到 hook 的暫存豁免；本測試只讀不寫。
@@ -72,6 +73,7 @@ try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false } c
 if ($env:OS_DRIVE_ROOT) { $null = New-PSDrive -Name $env:OS_DRIVE_NAME -PSProvider $env:OS_DRIVE_PROV -Root $env:OS_DRIVE_ROOT }
 if ($env:OS_MODE -eq 'status') { & $env:OS_TARGET }
 elseif ($env:OS_MODE -eq 'noscope') { & $env:OS_TARGET -On }
+elseif ($env:OS_MODE -eq 'off') { & $env:OS_TARGET -Off }
 elseif ($env:OS_MODE -eq 'empty') { & $env:OS_TARGET -On -Scope '' }
 elseif ($env:OS_MODE -eq 'both') { & $env:OS_TARGET -On -Off }
 elseif ($env:OS_MODE -eq 'offscope') { & $env:OS_TARGET -Off -Scope $env:OS_SCOPE }
@@ -227,9 +229,31 @@ try {
   Test-UsageRejected "5d -Off 加一個多餘引數" 'offextra'
   Test-UsageRejected "5e 兩個多餘引數" 'twoextra'
 
+  Write-Output "§6 旗標寫不進去／刪不掉 ⇒ rc=1，不得回報成功"
+  Clear-Flag
+  Write-Utf8 $flag 'C:\Old'
+  Write-Utf8 $token '{"epoch":1}'
+  # 別的程式以 FileShare.None 開著：寫入與刪除都會失敗。
+  $lock = [System.IO.File]::Open($flag, 'Open', 'Read', 'None')
+  try {
+    $r = Invoke-Sut 'scope' $scopeDir
+    $r2 = Invoke-Sut 'off'
+  }
+  finally { $lock.Dispose() }
+  $ctx = "rc=" + $r.Code + " out=" + $r.Out + " err=" + $r.Err
+  Check "6a -On 寫不進去 rc=1" ($r.Code -eq 1) $ctx
+  Check "6b -On 寫不進去不印 ON" ($r.Out -notmatch 'super mode:') $ctx
+  Check "6c -On 寫不進去，舊旗標內容不變" ((Read-Text $flag) -ceq 'C:\Old') ("flag=" + (Read-Text $flag))
+  $ctx = "rc=" + $r2.Code + " out=" + $r2.Out + " err=" + $r2.Err
+  Check "6d -Off 刪不掉 rc=1" ($r2.Code -eq 1) $ctx
+  Check "6e -Off 刪不掉不印 OFF" ($r2.Out -notmatch 'super mode:') $ctx
+  Check "6f -Off 刪不掉旗標時，憑證仍要刪掉" (-not (Test-Path -LiteralPath $token)) $ctx
+  $r = Invoke-Sut 'off'
+  Check "6g 對照：解除占用後 -Off 成功" (($r.Code -eq 0) -and ($r.Out -match 'super mode: OFF') -and -not (Test-Path -LiteralPath $flag)) ("rc=" + $r.Code + " out=" + $r.Out + " err=" + $r.Err)
+
   # 案數守衛：只證明「沒少跑案」，不證明案子有牙齒（牙齒見檔頭 -Sut 用法）。
-  # §0 2 + §1 6 + §2 3 + §3 (3×11 + 1) + §4 2 + §5 5×4 = 67；全綠時摘要為 pass=68（含本守衛）
-  $expected = 67
+  # §0 2 + §1 6 + §2 3 + §3 (3×11 + 1) + §4 2 + §5 5×4 + §6 7 = 74；全綠時摘要為 pass=75（含本守衛）
+  $expected = 74
   $ran = $script:pass + $script:fail
   Check "案數守衛：實跑 $expected 案" ($ran -eq $expected) ("實跑=" + $ran + " 期望=" + $expected)
 }

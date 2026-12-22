@@ -128,7 +128,8 @@ const READONLY_SEG = [
   /^ruff\s+check\b(?!.*--fix)/i,
   /^gh\s+(search|status)\b/i,
   /^gh\s+(pr|issue|run|release|repo|workflow)\s+(list|view|status|diff|checks)\b/i,
-  /^gh\s+api\b(?!.*(-X|--method)\s*(POST|PUT|PATCH|DELETE))/i,
+  // gh api：帶欄位或 --input 時預設改送 POST，除非明寫 GET；graphql 一律 POST，只擋 mutation。
+  /^gh\s+api\b(?!.*(?:-X|--method)[\s=]*["']?(?:POST|PUT|PATCH|DELETE))(?:\s+graphql\b(?!.*\bmutation\b)|(?=.*(?:-X|--method)[\s=]*["']?GET\b)|(?!.*\s(?:-f|--field|--raw-field|--input)))/i,
   /^sed\s+-n\b/i,
   /^\S*python3?(\.exe)?\s+-m\s+pytest\b/i,
   /^\S*pytest(\.exe)?\b/i,
@@ -830,7 +831,7 @@ function isReadOnlyCommand(cmd, tool) {
   // 先剝掉無害的重導向，再檢查殘留的 > (寫檔) 就不算唯讀
   const c = stripHarmlessRedirects(cmd, tool);
   if (/>/.test(c)) return false;
-  if (tool === "PowerShell" && hasUnsafeScriptBlock(c)) return false;
+  if (tool === "PowerShell" && hasUnsafePowerShellCall(c)) return false;
   return commandSegments(c).every((t) => !t || READONLY_SEG.some((re) => re.test(t)));
   // ⚠ 注意：isReadOnlyCommand("") === true（空字串沒有任何 segment 可否決）。
   //   任何「可能沒有 command 欄位」的工具都不可以直接把空字串餵進來判定，否則等於 fail-open。
@@ -891,8 +892,10 @@ function isPlainArgs(rest) {
 // 啟發式：if (…) 條件、-MemberName、賦值與巢狀運算式裡藏的指令不查。
 const PS_BLOCK_KEYWORD = /^(if|elseif|else|foreach|for|while|do|switch|try|catch|finally|begin|process|end|param|return|break|continue|throw|exit|trap)\b/i;
 const PS_SIDE_EFFECT_CALL = /(?:\.|::)(?:Delete|Kill|MoveTo|CopyTo|WriteAll\w+|AppendAll\w+|CreateDirectory|Start|Stop)\s*\(/i;
-function hasUnsafeScriptBlock(c) {
+function hasUnsafePowerShellCall(c) {
   const bare = c.replace(/'[^']*'|"[^"]*"/g, '""');
+  // & (Join-Path $d 'x.ps1')：執行括號算出來的程式。commandSegments 會剝掉 & 和 (，只看到裡面的唯讀 cmdlet。
+  if (/(?<!&)&\s*\(/.test(bare)) return true;
   if (!bare.includes("{")) return false;
   if (PS_SIDE_EFFECT_CALL.test(bare)) return true;
   for (const m of bare.matchAll(/(?<![@$])\{\s*([^;|&\r\n{}]*)/g)) {

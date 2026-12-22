@@ -95,6 +95,16 @@ run_validator() {
   rm -f "$_vout" "$_verr" || true
 }
 
+# 判準跑不起來時附上 node 自己的 stderr（例如 dyld: Library not loaded），否則訊息只會把人指向判準模組。
+# 收成一行再截短：node 的錯誤常在前幾行的堆疊位置之後。
+validator_err_note() {
+  _v="$(printf '%s' "$VERR" | LC_ALL=C tr '\000-\037\177' ' ' | LC_ALL=C tr -s ' ' || true)"
+  _v="${_v# }"
+  [ -n "$_v" ] || return 0
+  if [ "${#_v}" -gt 300 ]; then _v="${_v:0:300}…"; fi
+  printf ' node 的 stderr（原文）：%s' "$_v"
+}
+
 # ⚠️ 不可只看 exit 0：空模組、被截斷的檔、被 shim 掉的 node 都會自然 exit 0。
 # ⚠️ 也**不可只比前綴**：`CONSULT-ANSWER-OK-FAKE verdict ALLOW` 會通過前綴檢查
 #    （2026-08-18 設計審查實測）。成功的定義是「stdout 恰好一行、且完全符合哨兵文法」。
@@ -121,13 +131,13 @@ printf 'hi' > "$_pf_bad"
 run_validator "$_pf_good"
 if [ "$VCODE" -ne 0 ] || ! validator_sentinel_ok; then
   rm -f "$_pf_good" "$_pf_bad" || true
-  echo "CONSULT_VALIDATOR_UNAVAILABLE: 判準 preflight 失敗（好樣本 exit=$VCODE stdout='$VOUT'）。未鑄造憑證，**既有憑證未變**。" >&2
+  echo "CONSULT_VALIDATOR_UNAVAILABLE: 判準 preflight 失敗（好樣本 exit=$VCODE stdout='$VOUT'）。未鑄造憑證，**既有憑證未變**。$(validator_err_note)" >&2
   exit 45
 fi
 run_validator "$_pf_bad"
 if [ "$VCODE" -ne 43 ]; then
   rm -f "$_pf_good" "$_pf_bad" || true
-  echo "CONSULT_VALIDATOR_UNAVAILABLE: 判準 preflight 失敗（壞樣本沒被擋，exit=${VCODE}）—— 判準可能是空的或被替換。未鑄造憑證，**既有憑證未變**。" >&2
+  echo "CONSULT_VALIDATOR_UNAVAILABLE: 判準 preflight 失敗（壞樣本沒被擋，exit=${VCODE}）—— 判準可能是空的或被替換。未鑄造憑證，**既有憑證未變**。$(validator_err_note)" >&2
   exit 45
 fi
 rm -f "$_pf_good" "$_pf_bad" || true
@@ -314,7 +324,7 @@ if [ "$code" -eq 0 ]; then
   fi
   if [ "$VCODE" -ne 0 ] || ! validator_sentinel_ok; then
     # exit 0 但沒有哨兵 = 判準沒真的跑（空模組／被截斷／被 shim 掉的 node 都會自然 exit 0）。
-    echo "CONSULT_VALIDATOR_UNAVAILABLE: 判準回了 exit $VCODE 但沒有預期的成功哨兵（stdout='$VOUT'）。未鑄造憑證，**既有憑證未變**。transcript: $log" >&2
+    echo "CONSULT_VALIDATOR_UNAVAILABLE: 判準回了 exit $VCODE 但沒有預期的成功哨兵（stdout='$VOUT'）。未鑄造憑證，**既有憑證未變**。transcript: ${log}$(validator_err_note)" >&2
     exit 45
   fi
 

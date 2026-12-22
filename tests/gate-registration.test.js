@@ -772,6 +772,20 @@ for (const m of MIRRORED) {
     keys.join("\n"));
 }
 
+// 失敗訊息的錯誤行函式在 consult 與 exec 各一份（兩支腳本刻意不共用檔案），要一起改。
+// 平台內逐字相同就夠：Windows 與 macOS 是不同語言，各自的行為由 exit-code-contract 的案例守。
+for (const [plat, ext, head] of [["windows", "ps1", "function Get-CodexErrorNote("], ["macos", "sh", "codex_error_note() {"]]) {
+  const bodies = ["codex-consult", "codex-exec"].map((n) => {
+    const text = fs.readFileSync(path.join(__dirname, "..", plat, "skills", "超級模式", "scripts", n + "." + ext), "utf8").replace(/\r\n/g, "\n");
+    const from = text.indexOf("\n" + head);
+    const to = from < 0 ? -1 : text.indexOf("\n}\n", from);
+    return to < 0 ? "" : text.slice(from, to);
+  });
+  // 擷取不到要算失敗：兩個空字串相等會變成假綠。
+  check("C " + plat + " 的錯誤行函式在 consult／exec 逐字相同", bodies[0] !== "" && bodies[0] === bodies[1],
+    "長度=" + bodies.map((b) => b.length).join("／"));
+}
+
 // ── 摘要 ────────────────────────────────────────────────────────────────
 console.log("");
 console.log("TOTAL " + (pass + fail + skip) + "  PASS " + pass + "  FAIL " + fail + "  SKIP " + skip);

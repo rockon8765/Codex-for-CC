@@ -70,15 +70,29 @@ if ($On) {
     }
     $content = $rp.Path
   }
-  Set-Content -LiteralPath $flag -Value $content -Encoding utf8
+  # 寫入失敗是非終止錯誤：不攔的話照樣印 ON、exit 0，gate 其實沒開（或仍是舊的 scope）。macOS 版靠 set -e 中止。
+  try { Set-Content -LiteralPath $flag -Value $content -Encoding utf8 -ErrorAction Stop }
+  catch {
+    [Console]::Error.WriteLine("super-mode.ps1: 旗標寫入失敗，超級模式沒有照這次的要求開啟（查狀態：不帶參數）: $flag -- $($_.Exception.Message)")
+    exit 1
+  }
   if ($content) { Write-Output "super mode: ON  (scope=$content)" }
   else          { Write-Output "super mode: ON  (scope=GLOBAL — 會影響同機所有並行 session；有 Windows 路徑根就建議帶 -Scope)" }
 }
 elseif ($Off -or $Cleanup) {
   # -Off 與 -Cleanup 共用下面的逐字稿清理；只有 -Off 會動旗標與憑證。
   if ($Off) {
-    if (Test-Path $flag)  { Remove-Item -LiteralPath $flag  -Force }
-    if (Test-Path $token) { Remove-Item -LiteralPath $token -Force }
+    # 兩個都試著刪完再判定；刪不掉就不能印 OFF（旗標還在，之後的動作照樣被擋），也先不清逐字稿。
+    $stuck = @()
+    foreach ($f in @($flag, $token)) {
+      if (-not (Test-Path -LiteralPath $f)) { continue }
+      try { Remove-Item -LiteralPath $f -Force -ErrorAction Stop }
+      catch { $stuck += "$f -- $($_.Exception.Message)" }
+    }
+    if ($stuck.Count -gt 0) {
+      [Console]::Error.WriteLine('super-mode.ps1: 旗標或憑證刪除失敗，沒有完整關閉；逐字稿未清理。稍後重跑 -Off: ' + ($stuck -join ' ; '))
+      exit 1
+    }
   }
   # stderr 前綴照模式分開：-Off 的清理失敗不影響結果（照常 OFF、exit 0），-Cleanup 的失敗會 exit 1。
   $errTag = if ($Off) { 'OFF_CLEANUP_ERROR' } else { 'CLEANUP_ERROR' }
@@ -163,13 +177,10 @@ elseif ($Off -or $Cleanup) {
       }
       exit 1
     }
-    # 成功也要明確 exit 0：-Cleanup 用退出碼表示結果，而同一個行程裡用 & 呼叫時，
-    # 沒有 exit 的腳本會讓呼叫端讀到上一個指令留下的 $LASTEXITCODE（例如前一次清理失敗的 1）。
-    exit 0
   }
 }
 else {
-  if (Test-Path $flag) {
+  if (Test-Path -LiteralPath $flag) {
     $age = (Get-Date) - (Get-Item -LiteralPath $flag).LastWriteTime
     $first = Get-Content -LiteralPath $flag -TotalCount 1
     if ($first) { $first = $first.TrimStart([char]0xFEFF).Trim() }
@@ -180,3 +191,5 @@ else {
     Write-Output "super mode: OFF"
   }
 }
+# 成功一律明確 exit 0：同一行程裡用 & 呼叫時，沒有 exit 會讓呼叫端讀到上一次失敗留下的 $LASTEXITCODE。
+exit 0

@@ -16,6 +16,8 @@ case "$1" in
     # CODEX_STUB_PLUGINS_GARBAGE=1 單一空白分隔=SUT 的 2+ 空白切不出兩欄 → 解析 0 筆但有輸出（UNPARSEABLE）。
     [ -n "${CODEX_STUB_LIST_STDERR:-}" ] && echo "plugin list stderr noise" >&2
     [ "${CODEX_STUB_CAP_FAIL:-}" = "plugin" ] && exit 1
+    # CODEX_STUB_LIST_HANG=<秒>：先印一列再卡住。刻意不用 exec：真 codex 是 node 再叫起原生執行檔，子行程會握著管線。
+    if [ -n "${CODEX_STUB_LIST_HANG:-}" ]; then printf 'half@m1    enabled\n'; sleep "$CODEX_STUB_LIST_HANG"; exit 0; fi
     if [ -n "${CODEX_STUB_LIST_BOILERPLATE:-}" ]; then echo "No marketplace plugins found."; exit 0; fi
     if [ -n "${CODEX_STUB_PLUGINS_GARBAGE:-}" ]; then echo "weird new plugin format v2"; exit 0; fi
     [ -n "${CODEX_STUB_PLUGINS:-}" ] || exit 0

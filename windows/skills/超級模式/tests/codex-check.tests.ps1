@@ -67,6 +67,7 @@ $stubVars = @('CODEX_STUB_VERSION','CODEX_STUB_VERSION_PREFIX','CODEX_STUB_SUPPO
               'CODEX_STUB_PLUGINS','CODEX_STUB_MCP','CODEX_STUB_FEATURES','CODEX_STUB_CAP_FAIL','CODEX_STUB_HELP_DROP_FLAG',
               'CODEX_STUB_PLUGINS_GARBAGE','CODEX_STUB_HELP_NEARFLAG',
               'CODEX_STUB_LIST_STDERR','CODEX_STUB_HELP_STDERR','CODEX_STUB_LIST_BOILERPLATE',
+              'CODEX_STUB_LIST_HANG_ADDR','CODEX_CHECK_LIST_TIMEOUT_SEC',
               'CODEX_STUB_EXEC_RC','CCHK_WARN','CCHK_NATIVE','CCHK_ERR_BROKEN','CCHK_TARGET')
 
 # --- stub 生成（寫進 $env:TEMP\codex-check-test-<GUID>\，UTF-8 無 BOM；cmd batch 有 BOM 會壞）---
@@ -95,6 +96,9 @@ $codexStubLines = @(
   'rem CODEX_STUB_LIST_STDERR=1 模擬升級後子命令印 stderr 噪音（SUT 須在 cmd 層丟棄、不得炸成 FAILED）',
   'if defined CODEX_STUB_LIST_STDERR echo plugin list stderr noise 1>&2',
   'if /I "%CODEX_STUB_CAP_FAIL%"=="plugin" exit /b 1',
+  'rem CODEX_STUB_LIST_HANG_ADDR=<127.x.y.z>：先印一列再卡住約 60 秒；位址每案不同，好認出有沒有殘留行程',
+  'if defined CODEX_STUB_LIST_HANG_ADDR echo half@m1    enabled',
+  'if defined CODEX_STUB_LIST_HANG_ADDR ping -n 61 %CODEX_STUB_LIST_HANG_ADDR% >NUL',
   'if defined CODEX_STUB_LIST_BOILERPLATE goto :plugboiler',
   'if defined CODEX_STUB_PLUGINS_GARBAGE goto :pluggarbage',
   'if not defined CODEX_STUB_PLUGINS exit /b 0',
@@ -412,9 +416,9 @@ function Invoke-Check {
 }
 function Run-Check { param([hashtable]$Overrides = @{}); Invoke-Check -Mode force -Overrides $Overrides }
 
-# --- 59 測試案例（27 案鏡像 bash runner；含 H4 全欄位/H2 大 help/H1 巨型 banner 反方檢核同步案；
+# --- 60 測試案例（27 案鏡像 bash runner；含 H4 全欄位/H2 大 help/H1 巨型 banner 反方檢核同步案；
 #     +1 Windows 專屬 smoke stderr 噪音回歸案——bash 無此失敗模式故無對應案；
-#     +19 B 系列能力面 baseline diff 案（2026-07-16，Windows 先行、bash 移植待 handoff；
+#     +20 B 系列能力面 baseline diff 案（2026-07-16，Windows 先行、bash 移植待 handoff；
 #        含 Workflow 對抗審查後補的 stderr 免疫/boilerplate/mcp/marketplace 識別/hooks 失真/快取對稱守衛案）；
 #     +2 Windows 專屬 console code page 案（CODEX-CHECK-CP437，2026-10-17）——POSIX 沒有 code page 概念，bash runner 無對應案；
 #     +10 Windows 專屬 P 系列（CODEX-CHECK-WARNING，2026-10-17）——呼叫端 preference 外洩是 PowerShell 機制，
@@ -664,6 +668,21 @@ function t_b_query_fail_unknown_update_refused {  # 查詢失敗段 → UNKNOWN�
   Setup; Run-Check @{ CODEX_STUB_CAP_FAIL = 'plugin' }   # 全新 home：查詢失敗＋無 baseline → 不產檔
   AssertMatch 'b_fail_refused' '報查詢失敗(首跑)' '查詢失敗'
   if (-not (Test-Path -LiteralPath (BaselineFile))) { Assert 'b_fail_refused' '首跑失敗不產 baseline' 0 } else { Assert 'b_fail_refused' '首跑失敗不產 baseline' 1 }
+}
+function t_b_list_hang_times_out {  # plugin list 卡住 → 時限內放行、丟棄半截輸出、整棵行程樹中止、smoke 照跑
+  $script:currentTest = 'b_list_hang'
+  $rnd = New-Object System.Random
+  $addr = '127.{0}.{1}.{2}' -f $rnd.Next(1, 255), $rnd.Next(1, 255), $rnd.Next(2, 255)
+  Setup; $start = Get-Date
+  Run-Check @{ CODEX_STUB_LIST_HANG_ADDR = $addr; CODEX_CHECK_LIST_TIMEOUT_SEC = '3'; CODEX_STUB_MCP = 'srv:enabled' }
+  $dur = ((Get-Date) - $start).TotalSeconds
+  AssertMatch 'b_list_hang' '訊息寫明逾時' '啟用外掛: \(查詢失敗：超過 3 秒沒有回應'
+  AssertNoMatch 'b_list_hang' '半截輸出不採信' 'half@m1'
+  AssertMatch 'b_list_hang' '其他段照常盤點' 'MCP servers \(1\): srv\[enabled\]'
+  Assert 'b_list_hang' 'smoke 照跑 exit 0' $script:rc
+  if ($dur -lt 40) { Assert 'b_list_hang' ("40s 內完成（實際 {0:N0}s）" -f $dur) 0 } else { Assert 'b_list_hang' ("40s 內完成（實際 {0:N0}s）" -f $dur) 1 }
+  $left = @(Get-CimInstance Win32_Process -Filter "Name='PING.EXE'" | Where-Object { "$($_.CommandLine)".Contains($addr) })
+  if ($left.Count -eq 0) { Assert 'b_list_hang' '沒有殘留行程' 0 } else { Assert 'b_list_hang' '沒有殘留行程' 1; $left | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } }
 }
 function t_b_unparseable_blocks_update {  # rc=0 有輸出但解析 0 筆 → UNPARSEABLE：不當漂移、-UpdateBaseline 拒絕 exit 2
   $script:currentTest = 'b_unparseable'
@@ -972,7 +991,7 @@ $allTests = @(
   't_h4_missing_latest_field','t_h4_missing_verdict_field','t_h2_large_help_keeps_lastmsg','t_h1_huge_banner_no_crash',
   't_smoke_stderr_noise_no_crash',
   't_b_no_autocreate_then_update','t_b_no_drift','t_b_drift_warns_no_rewrite','t_b_update_baseline',
-  't_b_empty_ambiguous_unknown','t_b_query_fail_unknown_update_refused','t_b_unparseable_blocks_update','t_b_corrupt_baseline',
+  't_b_empty_ambiguous_unknown','t_b_query_fail_unknown_update_refused','t_b_list_hang_times_out','t_b_unparseable_blocks_update','t_b_corrupt_baseline',
   't_b_flag_missing_no_cache','t_b_near_flag_not_matched','t_b_version_empty_no_cache_hit','t_b_cache_version_mismatch_miss',
   't_b_probe_stderr_immune','t_b_boilerplate_zero_is_empty','t_b_mcp_drift_and_fail','t_b_mcp_all_unknown_unparseable',
   't_b_marketplace_identity_drift','t_b_hooks_unparseable','t_b_flag_incompat_cache_not_trusted',

@@ -22,6 +22,12 @@ if (!hookPath) {
   console.error("hook not found in: " + hookCandidates.join(" | "));
   process.exit(1);
 }
+// 在 Windows 上驗 macOS hook 是模擬：它只認 / 開頭的 scope 與家目錄，用 C:\Users\… 當 __HOME__ 會整批假紅。
+// 真 Mac 走不到這裡。家目錄不能用 /Users/u：那是案例自己的專案路徑。
+if (process.platform === "win32" && fs.readFileSync(hookPath, "utf8").includes("path.posix")) {
+  process.env.USERPROFILE = "/Users/tester";
+  console.log("在 Windows 上模擬 POSIX 家目錄 /Users/tester（不是真 Mac 驗證）");
+}
 const { decide } = require(hookPath);
 
 function replacePlaceholders(value, replacements) {

@@ -30,7 +30,7 @@ param(
   [string]$Prompt,
   [string]$PromptFile,
   [string]$OutFile,
-  [switch]$Quiet,   # 背景派工建議帶：stdout 只印摘要，逐字稿仍寫 log；收工後只讀 _last.txt + git diff
+  [switch]$Quiet,   # 背景派工建議帶：stdout 只印摘要，逐字稿仍寫 log；收工後讀 _last.txt、git status（含未追蹤與已 staged 的檔）與完整變更
   [string]$SchemaFile   # 可選：JSON schema 檔路徑；給了就讓 Codex 最終回覆符合此結構(--output-schema)，好機器驗收
 )
 $codexCmd = "C:\npm\codex.cmd"
@@ -344,7 +344,7 @@ if ($code -eq 0) {
       $transcriptErrors[0] + " 。transcript(可能不完整): $log ; last message: " + $lastNote + $staleNote)
     exit 46
   }
-  # codex 成功但沒有本次的最終回覆 → 不得回報成功：主線收工後只讀它與 git diff，缺件等於沒有驗收材料。
+  # codex 成功但沒有本次的最終回覆 → 不得回報成功：主線收工後靠它、git status 與完整變更驗收，缺件等於沒有驗收材料。
   if (-not $lastOk) {
     [Console]::Error.WriteLine('EXEC_LAST_MESSAGE_MISSING: codex 成功 (exit 0)，但沒有產生本次的最終回覆（' + $lastRun +
       ' 不存在或只有空白）。worker 可能已經改檔：先核對 git status／git diff 與逐字稿，不要直接重派。' + $staleNote +

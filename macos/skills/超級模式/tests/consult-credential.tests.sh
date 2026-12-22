@@ -214,6 +214,22 @@ check "10a 假哨兵 → 45（不是 0）" "$([ "$RC" -eq 45 ] && echo 0 || echo
 check "10b 假哨兵 → 不鑄造" "$([ ! -f "$token" ] && echo 0 || echo 1)" "假判準竟然鑄了憑證"
 
 echo ""
+echo "§10b node 跑不起來時，45 的訊息要附上它的 stderr（2026-12-22）"
+dead_node="$root/dead-node"
+cat > "$dead_node" <<'DEAD'
+#!/usr/bin/env bash
+printf '\ndyld[1]: Library not loaded: libicui18n.74.dylib\n' >&2
+exit 134
+DEAD
+chmod +x "$dead_node"
+OUT="$(HOME="$fake_home" PATH="$stub_dir:$PATH" STDOUT_FILE="$ans_file" EXIT_CODE=0 \
+      SUPER_MODE_NODE="$dead_node" bash "$sut" -d "$repo" -f "$brief" 2> "$root/err.txt")"
+RC=$?
+ERR="$(cat "$root/err.txt")"
+check "10c node 跑不起來 → 45，訊息含它的 stderr" \
+  "$([ "$RC" -eq 45 ] && printf '%s' "$ERR" | grep -q 'node 的 stderr（原文）：dyld\[1\]: Library not loaded' && echo 0 || echo 1)" "rc=$RC err=$ERR"
+
+echo ""
 echo "§11 家目錄含空白（macOS 的 /Users/First Last 很常見）"
 space_home="$root/home with space"; mkdir -p "$space_home/.claude"
 space_token="$space_home/.claude/.super-mode-consult-ok"

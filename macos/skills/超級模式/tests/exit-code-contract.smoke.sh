@@ -91,7 +91,7 @@ if [ -n "$missing" ]; then
 fi
 
 pass=0; fail=0; failed=""
-EXPECTED_CHECKS=57   # 只證明「沒少跑案」，不證明案子有牙齒
+EXPECTED_CHECKS=58   # 只證明「沒少跑案」，不證明案子有牙齒
 
 chk() {
   if [ "$2" = "$3" ]; then pass=$((pass+1)); else
@@ -254,7 +254,9 @@ tokens used
 21,082"
 chkm "4w 附上最後一條 ERROR 原文"          "$ERR" "codex 最後的錯誤行（原文）：$capacity" 1
 chk  "4x 退出碼不變、不附雜訊"              "$RC $(grep -cE 'Reconnecting|tokens used|21,082|CONSULT_UNAVAILABLE_QUOTA' <<< "$ERR")" "1 0"
-run 1 "" "codex-consult.sh: line 1: codex: command not found
+# codex 讀 stdin 時第一行固定是 Reading prompt…；橫幅前就失敗時，要跳過它才附得到真正原因。
+run 1 "" "Reading prompt from stdin...
+codex-consult.sh: line 1: codex: command not found
 second line"
 chkm "4y codex 沒啟動時附 stderr 第一行"    "$ERR" "第一行（原文）：codex-consult.sh: line 1: codex: command not found" 1
 # 真實案例重跑一次就成功：歸入 42 會變成停止重試。
@@ -268,10 +270,15 @@ chkm "4ab 截長"                             "$ERR" "TAIL" 0
 # 小寫 error: 是 worker 跑的工具印的，不是 codex 的錯誤行。
 run 1 "" "$banner
 error: pathspec 'x' did not match any file(s)
-some reasoning trace
+some reasoning trace: ERROR: not at line start
 tokens used
 21,082"
 chkm "4ac 啟動過但沒有 ERROR 行時不亂附"     "$ERR" "原文" 0
+# 尾 40 行以外的 ERROR 是早先的事，不能當成這次失敗的原因。
+run 1 "" "$banner
+ERROR: old line
+$(i=0; while [ "$i" -lt 45 ]; do echo "trace line $i"; i=$((i+1)); done)"
+chkm "4ad 尾 40 行以外的 ERROR 行不附"       "$ERR" "原文" 0
 
 echo "§5 preflight：logdir 位置是個檔案 → 呼叫 codex 之前就停"
 safe_root || exit 2
@@ -325,7 +332,7 @@ if [ -z "$trigger_locale" ]; then
     # ⚠️ **不要**補假的 PASS 讓尾行維持 22/0 —— 自動化入口只讀摘要，補了就分不出
     #    「跑完 22 案」與「跳過 locale 維度」。改成降低期望案數，並在**摘要行**留標記。
     locale_skipped=1
-    EXPECTED_CHECKS=54
+    EXPECTED_CHECKS=55
   else
     echo "  FAIL  找不到 charmap 非 ASCII 的 locale ⇒ locale 維度無法驗證。"
     echo "        這是 hard fail 而不是 skip：靜靜略過會讓「全綠」失去意義。"

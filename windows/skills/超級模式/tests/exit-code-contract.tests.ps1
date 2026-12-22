@@ -413,11 +413,14 @@ try {
   $capacity = 'ERROR: Selected model is at capacity. Please try a different model.'
   # 真實形狀：前面多行 Reconnecting，最後一條才是原因，後面還有 tokens used 與數字行。
   $capErr = $banner + "ERROR: Reconnecting... 1/5`nERROR: Reconnecting... 5/5`n$capacity`ntokens used`n21,082`n"
-  $missing = "'`"C:\npm\codex.cmd`"' is not recognized as an internal or external command,`noperable program or batch file.`n"
+  # codex 讀 stdin 時第一行固定是 Reading prompt…；橫幅前就失敗時，要跳過它才附得到真正原因。
+  $missing = "Reading prompt from stdin...`n'`"C:\npm\codex.cmd`"' is not recognized as an internal or external command,`noperable program or batch file.`n"
   $tokenErr = $banner + "ERROR: Your access token could not be refreshed because you have since logged out or signed in to another account. Please sign in again.`n"
   $longErr = $banner + "ERROR: A" + [char]27 + [char]7 + "B" + ("x" * 400) + "TAIL`n"
   # 小寫 error: 是 worker 跑的工具印的，不是 codex 的錯誤行。
-  $noErr = $banner + "error: pathspec 'x' did not match any file(s)`nsome reasoning trace`ntokens used`n21,082`n"
+  $noErr = $banner + "error: pathspec 'x' did not match any file(s)`nsome reasoning trace: ERROR: not at line start`ntokens used`n21,082`n"
+  # 尾 40 行以外的 ERROR 是早先的事，不能當成這次失敗的原因。
+  $oldErr = $banner + "ERROR: old line`n" + ((1..45 | ForEach-Object { "trace line $_" }) -join "`n")
   foreach ($t in @(@('consult', $consult, $consultArgs, 'SUPER_MODE_CODEX_CMD'), @('exec', $execSut, $execArgs, 'SUPER_MODE_CODEX_CMD_EXEC'))) {
     $n = $t[0]
     $go = { param($e) Invoke-Sut -Target $t[1] -Params $t[2] -SeamVar $t[3] -StdoutText "" -StderrText $e -FakeExit 1 }
@@ -434,6 +437,8 @@ try {
     Check "8i[$n] 去控制字元、截長" (($r.Err -match 'ERROR: A  Bx{100}') -and ($r.Err -notmatch 'x{300}|TAIL')) ("err=" + $r.Err)
     $r = & $go $noErr
     Check "8j[$n] 啟動過但沒有 ERROR 行時不亂附" (($r.Err -match 'codex exited \[1\]') -and ($r.Err -notmatch '原文|tokens used|21,082')) ("err=" + $r.Err)
+    $r = & $go $oldErr
+    Check "8k[$n] 尾 40 行以外的 ERROR 行不附" (($r.Err -match 'codex exited \[1\]') -and ($r.Err -notmatch '原文')) ("err=" + $r.Err)
   }
 
   # ═══ §5 逐字稿故障注入（P0-7）════════════════════════════════════════════
@@ -541,8 +546,8 @@ try {
   # 案數守衛：只證明「沒少跑案」，**不證明案子有牙齒**（刪 stimulus 留 assertion 的 mutant 案數不變）。
   # 公式：§2 固定 2 案 + §1 每 profile 7 案 + §2 4 案 + §3a 1 案 + §3 每 profile 3 案 + §4 6 案 + §7 10 案
   #       + §2 的 spend limit 6 案（2h 三種 scope、2i／2i2／2i3）
-  #       + §2 的 workspace 額度文案 7 案（2j 四句、2k／2k2／2k3）＋ §8 的 17 案（8a–8c、8d–8j × 兩支腳本）。
-  $expected = 77 + 10 * $profiles.Count   # §8 的 17 + 13 原有 + §5 的 11 + §2 新增的 4（2e2/2e3/2f/2g）+ §7 的 10 + spend limit 的 6 + workspace 額度文案的 7
+  #       + §2 的 workspace 額度文案 7 案（2j 四句、2k／2k2／2k3）＋ §8 的 19 案（8a–8c、8d–8k × 兩支腳本）。
+  $expected = 79 + 10 * $profiles.Count   # §8 的 19 + 13 原有 + §5 的 11 + §2 新增的 4（2e2/2e3/2f/2g）+ §7 的 10 + spend limit 的 6 + workspace 額度文案的 7
   $ran = $script:pass + $script:fail
   Check "案數守衛：實跑 $expected 案" ($ran -eq $expected) ("實跑=" + $ran + " 期望=" + $expected)
 }
