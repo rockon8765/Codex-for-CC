@@ -116,6 +116,11 @@ const fs = require('fs');
 fs.appendFileSync(process.env.FAKE_TRACE, 'RAN\n');
 fs.writeFileSync(process.env.FAKE_ARGV, JSON.stringify(process.argv.slice(2)), 'utf8');
 try { fs.writeFileSync(process.env.FAKE_STDIN, fs.readFileSync(0)); } catch (e) { /* stdin 已關閉也無妨 */ }
+// FAKE_LOCK_LOG=1：輸出前把 exec 的逐字稿設成唯讀，注入「跑到一半逐字稿壞掉」。
+if (process.env.FAKE_LOCK_LOG === '1') {
+  const at = process.argv.indexOf('--output-last-message');
+  fs.chmodSync(process.argv[at + 1].replace(/_last\.txt$/, '.txt'), 0o444);
+}
 process.stdout.write(process.env.FAKE_ANSWER || 'stub answer: ready\n');
 // exec 要求本次最終回覆有內容（2026-11-18）：收到 --output-last-message 就照 FAKE_LAST 處理（預設寫一行）。
 const lmIdx = process.argv.indexOf('--output-last-message');
@@ -197,8 +202,8 @@ function Start-Child([string]$argString, [string]$cwd) {
 
 # Invoke-Sut exec|consult <dir> [cwd]：回傳 rc、stdout、stderr、stub 執行次數、codex 實收的 argv。
 # -BriefArg 換 -PromptFile 的值；-Cd 讓 wrapper 先 Set-Location（$PWD 與行程 cwd 分歧）。-Schema 帶 -SchemaFile；-UsePwd 以 $PWD.ProviderPath 當 -Dir；-Credential 讓 consult 走鑄證模式；-Answer 換 stub 的回覆。
-# K 節用：-OutFile 帶 -OutFile；-Last 決定 stub 怎麼處理最終回覆檔（''＝寫一行、'blank'＝只寫空白、'none'＝不寫）；-FakeExit 是 stub 的退出碼。
-function Invoke-Sut([string]$Mode, [string]$Dir, [string]$Cwd = '', [string]$Schema = '', [switch]$UsePwd, [switch]$Credential, [string]$Answer = '', [string]$BriefArg = '', [string]$Cd = '', [string]$OutFile = '', [string]$Last = '', [int]$FakeExit = 0) {
+# K 節用：-OutFile 帶 -OutFile；-Last 決定 stub 怎麼處理最終回覆檔（''＝寫一行、'blank'＝只寫空白、'none'＝不寫）；-FakeExit 是 stub 的退出碼；-LockLog 讓逐字稿寫到一半壞掉。
+function Invoke-Sut([string]$Mode, [string]$Dir, [string]$Cwd = '', [string]$Schema = '', [switch]$UsePwd, [switch]$Credential, [string]$Answer = '', [string]$BriefArg = '', [string]$Cd = '', [string]$OutFile = '', [string]$Last = '', [int]$FakeExit = 0, [switch]$LockLog) {
   if (-not $Cwd) { $Cwd = $root }
   Remove-Item -LiteralPath $argvFile, $trace, $stdinFile -Force -ErrorAction SilentlyContinue
   $env:PRM_MODE = $Mode
@@ -212,6 +217,7 @@ function Invoke-Sut([string]$Mode, [string]$Dir, [string]$Cwd = '', [string]$Sch
   $env:FAKE_ANSWER = $Answer
   $env:PRM_OUTFILE = $OutFile
   $env:FAKE_LAST = $Last
+  $env:FAKE_LOCK_LOG = $(if ($LockLog) { '1' } else { '' })
   $env:FAKE_EXIT = $(if ($FakeExit -ne 0) { "$FakeExit" } else { '' })
   $r = Start-Child ('-NoProfile -File "' + $wrapper + '"') $Cwd
   $ran = @((Read-Text $trace) -split "`r?`n" | Where-Object { $_ -eq 'RAN' }).Count
@@ -500,9 +506,24 @@ try {
   Check "exec K30 說明本次沒有產生" (Test-Has $r.Err "last message: （本次沒有產生）") $ctx
   Check "exec K31 非零時不報缺件哨兵" (-not (Test-Has $r.Err "EXEC_LAST_MESSAGE_MISSING")) $ctx
 
+  # 失敗也交付的話，會蓋掉同一路徑上次成功的結果（2026-12-22）。
+  Write-Output "§exec K 派工失敗但有回覆 ⇒ -OutFile 的舊檔不動，訊息指到本次專屬檔"
+  foreach ($c in @(@('非零退出', 7, $false, 7), @('逐字稿壞掉', 0, $true, 46))) {
+    Write-Utf8 $kTarget "PREVIOUS GOOD"
+    $r = Invoke-Sut exec $dK -FakeExit $c[1] -LockLog:$c[2] -OutFile $kTarget
+    $runLast = Get-ArgAfter $r.Argv '--output-last-message'
+    $ctx = "rc=" + $r.Code + " runLast=" + $runLast + " out=" + $r.Out + " err=" + $r.Err
+    Check ("exec K32[" + $c[0] + "] 退出碼") ($r.Code -eq $c[3]) $ctx
+    Check ("exec K33[" + $c[0] + "] 舊檔原封不動") ((Read-Trim $kTarget) -ceq 'PREVIOUS GOOD') $ctx
+    Check ("exec K34[" + $c[0] + "] 本次回覆留在專屬檔") ((Read-Trim $runLast) -ceq 'FRESH') $ctx
+    Check ("exec K35[" + $c[0] + "] 訊息指到專屬檔") (($runLast -ne '') -and (Test-Has $r.Err ("last message: " + $runLast))) $ctx
+    Check ("exec K36[" + $c[0] + "] 訊息說明目標沒更新") (Test-Has $r.Err ("-OutFile 目標 " + $kTarget + " 沒有更新")) $ctx
+  }
+  Check "exec K37 逐字稿壞掉的哨兵在 stderr" (Test-Has $r.Err "EXEC_TRANSCRIPT_FAILED") $ctx
+
   # 案數守衛：只證明「沒少跑案」，不證明案子有牙齒（牙齒見檔頭 -ExecSut／-ConsultSut 用法）。
-  # §0 3 + 每個 mode (A 9 + B 7 + C 4 + D 3 + E 5 + F 6 + G 4 + H 8 + I 4 + J 5 = 55) × 2 + consult 鑄證 2 + exec K 31；全綠時摘要為 pass=147（含本守衛）
-  $expected = 146
+  # §0 3 + 每個 mode (A 9 + B 7 + C 4 + D 3 + E 5 + F 6 + G 4 + H 8 + I 4 + J 5 = 55) × 2 + consult 鑄證 2 + exec K 42；全綠時摘要為 pass=158（含本守衛）
+  $expected = 157
   $ran = $script:pass + $script:fail
   Check "案數守衛：實跑 $expected 案" ($ran -eq $expected) ("實跑=" + $ran + " 期望=" + $expected)
 }
@@ -516,7 +537,7 @@ catch {
 finally {
   foreach ($v in @('SUPER_MODE_CODEX_CMD', 'SUPER_MODE_CODEX_CMD_EXEC', 'PRM_NODE', 'PRM_DUMP_JS', 'PRM_MODE',
       'PRM_TARGET', 'PRM_DIR', 'PRM_BRIEF', 'PRM_CD', 'PRM_SCHEMA', 'PRM_USE_PWD', 'PRM_CRED', 'FAKE_ARGV', 'FAKE_TRACE', 'FAKE_ANSWER', 'FAKE_STDIN',
-      'PRM_OUTFILE', 'FAKE_LAST', 'FAKE_EXIT')) {
+      'PRM_OUTFILE', 'FAKE_LAST', 'FAKE_EXIT', 'FAKE_LOCK_LOG')) {
     Remove-Item -LiteralPath ("Env:" + $v) -ErrorAction SilentlyContinue
   }
   Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue

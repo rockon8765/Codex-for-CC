@@ -7,7 +7,8 @@
 #   - `-o <檔>` 指到既有檔時，舊內容不得被當成本次結果：codex 一律寫進本次專屬檔，確認有內容後才交付到 -o。
 #   - `-o` 的目錄不存在，或 -o 本身是目錄 ⇒ 呼叫 codex 之前就 exit 2（不要等派工跑完才失敗）。
 #   - 交付到 -o 失敗 ⇒ exit 46 ＋ EXEC_OUTFILE_FAILED，訊息指出本次專屬檔的位置。
-#   - codex 非零時原樣傳回退出碼，並說明本次有沒有最終回覆。
+#   - codex 非零時原樣傳回退出碼，並說明本次有沒有最終回覆，附上 codex 最後一條 ERROR 行。
+#   - 派工失敗（非零，或逐字稿寫壞）時不交付到 -o：同一路徑上次成功的結果要留著（2026-12-22）。
 #
 # 用法：bash exec-last-message.tests.sh [<codex-exec.sh>]
 #   參數只給牙齒檢查用（對舊版跑，應該要紅）；正式驗收不要帶。
@@ -56,7 +57,9 @@ while [ $# -gt 0 ]; do
   esac
 done
 cat > /dev/null
+if [ "${FAKE_LOCK_LOG:-0}" = "1" ]; then chmod a-w "${lm%_last.txt}.txt"; fi
 echo "stub stdout line"
+printf '%s' "${FAKE_ERR:-}" >&2
 case "${FAKE_LAST:-write}" in
   write) printf 'FRESH\n' > "$lm" ;;
   blank) printf '  \n\n' > "$lm" ;;
@@ -176,6 +179,30 @@ chk  "H5 rc=7"                        "$RC" "7"
 chkm "H6 說明本次沒有產生"              "$ERR" "last message: （本次沒有產生）" 1
 chkm "H7 非零時不報缺件哨兵"            "$ERR" "EXEC_LAST_MESSAGE_MISSING" 0
 
+chkm "H8 沒有 stderr 時不附原文"        "$ERR" "原文" 0
+FAKE_ERR="OpenAI Codex v0.179.0
+ERROR: Reconnecting... 5/5
+ERROR: Selected model is at capacity. Please try a different model.
+tokens used
+21,082
+" run write 7 -q
+chk  "H9 附 ERROR 行時 rc 仍是 7"       "$RC" "7"
+chkm "H10 附上最後一條 ERROR 原文"      "$ERR" "codex 最後的錯誤行（原文）：ERROR: Selected model is at capacity. Please try a different model." 1
+chkm "H11 不附 Reconnecting"            "$ERR" "Reconnecting" 0
+
+echo "§K 派工失敗但有回覆 ⇒ -o 的舊檔不動，訊息指到本次專屬檔"
+for c in "7 0 7" "0 1 46"; do   # <stub 退出碼> <逐字稿寫壞> <期望 rc>
+  set -- $c
+  printf 'PREVIOUS GOOD\n' > "$target"
+  FAKE_LOCK_LOG="$2" run write "$1" -q -o "$target"
+  chk  "K1[$c] 退出碼"                  "$RC" "$3"
+  chk  "K2[$c] 舊檔原封不動"             "$(content "$target")" "PREVIOUS GOOD"
+  chk  "K3[$c] 本次回覆留在專屬檔"        "$(content "$RUNLAST")" "FRESH"
+  chkm "K4[$c] 訊息指到專屬檔"           "$ERR" "last message: ${RUNLAST}" 1
+  chkm "K5[$c] 訊息說明目標沒更新"        "$ERR" "-o 目標 ${target} 沒有更新" 1
+done
+chkm "K6 逐字稿壞掉的哨兵在 stderr"      "$ERR" "EXEC_TRANSCRIPT_FAILED" 1
+
 echo "§I 非 -q 路徑同一套判定"
 run none 0
 chk  "I1 rc=46"                       "$RC" "46"
@@ -221,7 +248,7 @@ chk  "J5 只有空白的簡報 rc=2"           "$RC" "2"
 chkm "J6 訊息為 brief is empty"         "$ERR" "brief is empty" 1
 chk  "J7 不得呼叫 codex"               "$(grep -c RAN "$root/trace" 2>/dev/null)" "0"
 
-EXPECTED_CHECKS=50   # A4 + B5 + C3 + D5 + E4 + F4 + G6 + H7 + I5 + J7；只證明「沒少跑案」
+EXPECTED_CHECKS=65   # A4 + B5 + C3 + D5 + E4 + F4 + G6 + H11 + K11 + I5 + J7；只證明「沒少跑案」
 total=$((pass+fail))
 if [ "$total" -ne "$EXPECTED_CHECKS" ]; then
   fail=$((fail+1)); failed="$failed

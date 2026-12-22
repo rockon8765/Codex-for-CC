@@ -399,6 +399,43 @@ try {
     Check "3d[$t] exec 不得洩漏 native 例外文字" (-not ($r.Err -match 'NativeCommandExitException|NativeCommandError')) ("err=" + $r.Err)
   }
 
+  # ═══ §8 失敗訊息的內容（2026-12-22）════════════════════════════════════════
+  Write-Output "§8 失敗訊息：配額建議分模式、一般失敗附 codex 的錯誤行"
+  # 旗標與憑證是全機共用的單一檔：討論模式（-NoCredential）不得叫人關超級模式。
+  $r = Invoke-Sut -Target $consult -Params $consultArgs -StdoutText "" -StderrText "ERROR: usage limit reached" -FakeExit 1
+  Check "8a 討論模式的配額訊息不提 -Off" (($r.Err -match $QUOTA) -and ($r.Err -notmatch '-Off')) ("err=" + $r.Err)
+  Check "8b 討論模式改寫成以純 Claude 結論交付" ($r.Err -match '本輪以純 Claude 結論交付') ("err=" + $r.Err)
+  $r = Invoke-Sut -Target $consult -Params $execArgs -StdoutText "" -StderrText "ERROR: usage limit reached" -FakeExit 1
+  Check "8c 非討論模式的 -Off 限本 session 開的、先保全逐字稿" `
+    (($r.Code -eq 42) -and ($r.Err -match '本 session 開的') -and ($r.Err -match '保全逐字稿') -and ($r.Err -match '-Off')) ("exit=" + $r.Code + " err=" + $r.Err)
+
+  $banner = "OpenAI Codex v0.179.0`n--------`n"
+  $capacity = 'ERROR: Selected model is at capacity. Please try a different model.'
+  # 真實形狀：前面多行 Reconnecting，最後一條才是原因，後面還有 tokens used 與數字行。
+  $capErr = $banner + "ERROR: Reconnecting... 1/5`nERROR: Reconnecting... 5/5`n$capacity`ntokens used`n21,082`n"
+  $missing = "'`"C:\npm\codex.cmd`"' is not recognized as an internal or external command,`noperable program or batch file.`n"
+  $tokenErr = $banner + "ERROR: Your access token could not be refreshed because you have since logged out or signed in to another account. Please sign in again.`n"
+  $longErr = $banner + "ERROR: A" + [char]27 + [char]7 + "B" + ("x" * 400) + "TAIL`n"
+  # 小寫 error: 是 worker 跑的工具印的，不是 codex 的錯誤行。
+  $noErr = $banner + "error: pathspec 'x' did not match any file(s)`nsome reasoning trace`ntokens used`n21,082`n"
+  foreach ($t in @(@('consult', $consult, $consultArgs, 'SUPER_MODE_CODEX_CMD'), @('exec', $execSut, $execArgs, 'SUPER_MODE_CODEX_CMD_EXEC'))) {
+    $n = $t[0]
+    $go = { param($e) Invoke-Sut -Target $t[1] -Params $t[2] -SeamVar $t[3] -StdoutText "" -StderrText $e -FakeExit 1 }
+    $r = & $go $capErr
+    Check "8d[$n] 附上最後一條 ERROR 原文" ($r.Err.Contains('codex 最後的錯誤行（原文）：' + $capacity)) ("err=" + $r.Err)
+    Check "8e[$n] 不附 Reconnecting 與 tokens used" ($r.Err -notmatch 'Reconnecting|tokens used|21,082') ("err=" + $r.Err)
+    Check "8f[$n] 退出碼不變、沒有配額哨兵" (($r.Code -eq 1) -and ($r.Err -notmatch $QUOTA)) ("exit=" + $r.Code + " err=" + $r.Err)
+    $r = & $go $missing
+    Check "8g[$n] codex 沒啟動時附 stderr 第一行" ($r.Err -match '第一行（原文）：.*is not recognized') ("err=" + $r.Err)
+    # 真實案例重跑一次就成功：歸入 42 會變成停止重試。
+    $r = & $go $tokenErr
+    Check "8h[$n] access token 失效只附原文、不判 42" (($r.Code -eq 1) -and ($r.Err -match 'access token could not be refreshed') -and ($r.Err -notmatch $QUOTA)) ("exit=" + $r.Code + " err=" + $r.Err)
+    $r = & $go $longErr
+    Check "8i[$n] 去控制字元、截長" (($r.Err -match 'ERROR: A  Bx{100}') -and ($r.Err -notmatch 'x{300}|TAIL')) ("err=" + $r.Err)
+    $r = & $go $noErr
+    Check "8j[$n] 啟動過但沒有 ERROR 行時不亂附" (($r.Err -match 'codex exited \[1\]') -and ($r.Err -notmatch '原文|tokens used|21,082')) ("err=" + $r.Err)
+  }
+
   # ═══ §5 逐字稿故障注入（P0-7）════════════════════════════════════════════
   # 這一節存在的理由很具體：mutant C（pipeline 內把 log 寫入改回 -ErrorAction Stop）
   # 在沒有本節時 **94/0 全綠** —— 也就是「log 壞掉仍要 drain 完才抓 rc」這條規則
@@ -504,8 +541,8 @@ try {
   # 案數守衛：只證明「沒少跑案」，**不證明案子有牙齒**（刪 stimulus 留 assertion 的 mutant 案數不變）。
   # 公式：§2 固定 2 案 + §1 每 profile 7 案 + §2 4 案 + §3a 1 案 + §3 每 profile 3 案 + §4 6 案 + §7 10 案
   #       + §2 的 spend limit 6 案（2h 三種 scope、2i／2i2／2i3）
-  #       + §2 的 workspace 額度文案 7 案（2j 四句、2k／2k2／2k3）。
-  $expected = 60 + 10 * $profiles.Count   # 13 原有 + §5 的 11 + §2 新增的 4（2e2/2e3/2f/2g）+ §7 的 10 + spend limit 的 6 + workspace 額度文案的 7
+  #       + §2 的 workspace 額度文案 7 案（2j 四句、2k／2k2／2k3）＋ §8 的 17 案（8a–8c、8d–8j × 兩支腳本）。
+  $expected = 77 + 10 * $profiles.Count   # §8 的 17 + 13 原有 + §5 的 11 + §2 新增的 4（2e2/2e3/2f/2g）+ §7 的 10 + spend limit 的 6 + workspace 額度文案的 7
   $ran = $script:pass + $script:fail
   Check "案數守衛：實跑 $expected 案" ($ran -eq $expected) ("實跑=" + $ran + " 期望=" + $expected)
 }

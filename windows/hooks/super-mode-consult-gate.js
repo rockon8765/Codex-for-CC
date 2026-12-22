@@ -60,13 +60,12 @@ const MUTATING_BUILTIN = [
 const CONSUMING_BUILTIN = new Set(["Artifact"]);
 
 // 只有唯讀的諮詢/查版/開關腳本可無條件放行（否則死鎖）。codex-exec 是 workspace-write
-// 執行者，故意排除 → 派工也要先有憑證（落到 decide 的 default-deny）。錨定在指令開頭、
-// 路徑段不得含分隔字元/替換字元，杜絕 v1 的 /codex/i 誤放行（如 git commit -m "codex"）。
-const CODEX_SAFE_RE = /^\s*(&\s*)?["']?[^;&|<>"'`\r\n]*(codex-(consult|check)|super-mode)\.ps1/i;
-
-// 開頭就是直接呼叫上面那幾支腳本。CODEX_SAFE_RE 的路徑段收得下 `chmod +x …`、`git commit -m x …` 這類前綴
-// （backlog GATE-SAFE-PREFIX），所以「可以接收尾」與「拒絕訊息說不必諮詢」要另外用這條認。
-const CODEX_CALL_RE = /^\s*(?:&\s*)?(?:"[^"`(\r\n]*|'[^'(\r\n]*|[^\s"'`;&|<>()]*)(?:codex-(?:consult|check)|super-mode)\.ps1["']?(?=[\s;|]|$)/i;
+// 執行者，故意排除 → 派工也要先有憑證（落到 decide 的 default-deny）。
+// 只認直接呼叫：開頭可選的 & 之後就是腳本路徑；路徑加了引號才可以含空白與括號，雙引號裡不得有 $( 或反引號。前面有別的
+// 動詞（git commit … codex-check.ps1、rm … super-mode.ps1、codex-exec.ps1 的簡報檔名）照一般指令判（GATE-SAFE-PREFIX）。
+// 引號裡也排除彎引號：PowerShell 把它們當成同一種引號，會提早收尾。= 不收：A=/x/codex-check.ps1 cmd 在 Bash 工具跑的是 cmd。
+// pwsh -File 這類包裝不收：PowerShell 工具能直接呼叫；歷史指令裡這樣寫的都夾在多段指令裡，本來就要憑證。
+const CODEX_CALL_RE = /^\s*(?:&\s*)?(?:"(?:[^"\u201c-\u201e`$\r\n]|\$(?!\())*|'[^'\u2018-\u201b\r\n]*|[^\s"'`;&|<>()=]*)(?:codex-(?:consult|check)|super-mode)\.ps1["']?(?=[\s;|]|$)/i;
 // 直接呼叫後面可以接的收尾：把輸出整段收下再印，或印退出碼。封閉清單，不套唯讀白名單：
 // `| Select-Object -First N` 會在鑄證前截斷腳本，`| ForEach-Object {…}` 能跑任意指令。
 const CODEX_SAFE_TAIL_RE = /(?:\|\s*(?:Out-String(?:\s+-Width\s+\d+)?|Out-Host|(?:Select-Object|select)\s+-Last\s+\d+|tail\s+(?:-n\s*)?-?\d+)|[;\r\n]\s*(?:(?:echo|Write-Output|Write-Host)\s+)?(?:"[\w .:=-]*\$(?:LASTEXITCODE|\?)"|\$(?:LASTEXITCODE|\?)))\s*$/i;
@@ -298,15 +297,14 @@ function decide(input, testOpts) {
     actionPath = cwd;
 
     // 唯讀諮詢/查版/開關腳本：錨定開頭 + 參數尾巴無串接/替換/破壞性字樣才放行
-    const m = cmd.match(CODEX_SAFE_RE);
-    if (m) {
-      const call = cmd.match(CODEX_CALL_RE);
-      // 直接呼叫時從 CODEX_CALL_RE 的結尾切：它吃掉腳本路徑自己的結尾引號，後面的引號才配得成對；也不會貪婪跳到最後一個腳本名
-      const rest = foldLineContinuations(cmd.slice(call ? call[0].length : cmd.indexOf(m[0]) + m[0].length), tool);
-      if (isPlainArgs(call ? stripSafeTail(rest, tool) : rest) && !DESTRUCTIVE.some((re) => re.test(rest))) {
+    const call = cmd.match(CODEX_CALL_RE);
+    if (call) {
+      // 從比對結尾切：它吃掉腳本路徑自己的結尾引號，後面的引號才配得成對
+      const rest = foldLineContinuations(cmd.slice(call[0].length), tool);
+      if (isPlainArgs(stripSafeTail(rest, tool)) && !DESTRUCTIVE.some((re) => re.test(rest))) {
         return { allow: true };
       }
-      scriptTailBlocked = !!call;
+      scriptTailBlocked = true;
     }
 
     if (DESTRUCTIVE.some((re) => re.test(cmd))) {

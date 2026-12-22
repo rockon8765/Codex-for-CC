@@ -201,6 +201,23 @@ transcript_note() {
     printf ' 逐字稿不完整（%s）。' "$transcript_error"
   fi
 }
+# 一般失敗時附上 codex 自己的錯誤行原文，不下原因判斷。取 stderr 尾 40 行裡**最後一條**行首 ERROR：前面常有
+# 多行 `ERROR: Reconnecting… n/5`；分大小寫，才不會抓到 worker 跑 git／編譯器印的 `error: …`。沒有 ERROR 行時，只有沒看到啟動橫幅（例如 PATH 上找不到 codex）才退回
+# stderr 第一行；啟動過的話尾端多半是推理軌跡，附上去只會誤導。codex-consult.sh 與 codex-exec.sh 各一份，要一起改。
+# ⚠️ pipefail 之下不接 `| head`：head 提早關管線會讓上游收 SIGPIPE。`| tail -n 1` 會讀完輸入，`grep -m 1` 直接讀 here-string。
+codex_error_note() {  # codex_error_note <stderr 全文>
+  _label="codex 最後的錯誤行（原文）"
+  _tail="$(tail -n 40 <<< "$1" || true)"
+  _line="$(grep -E '^[[:space:]]*ERROR([^0-9A-Za-z]|$)' <<< "$_tail" | tail -n 1 || true)"
+  if [ -z "$_line" ] && ! grep -q '^OpenAI Codex v' <<< "$1"; then
+    _label="stderr 沒有 codex 啟動橫幅，第一行（原文）"
+    _line="$(grep -m 1 -vE '^[[:space:]]*(Reading prompt from stdin.*|tokens used|[0-9,.[:space:]]*)$' <<< "$1" || true)"
+  fi
+  _line="$(printf '%s' "$_line" | LC_ALL=C tr '\000-\037\177' ' ' || true)"
+  [ -n "$_line" ] || return 0
+  if [ "${#_line}" -gt 300 ]; then _line="${_line:0:300}…"; fi
+  printf ' %s：%s' "$_label" "$_line"
+}
 brief_tmp="$(mk_or_46 '簡報' "${TMPDIR:-/tmp}/codex_brief_XXXXXX")"
 err_tmp="$(mk_or_46 'stderr' "${TMPDIR:-/tmp}/codex_err_XXXXXX")"
 # codex 的 **stdout 專用**副本，餵給判準用。⚠️ 不能拿 $log 代替：log 事後會被接上
@@ -389,12 +406,15 @@ err_lines="$(grep -E "$err_line_re" <<< "$tail_txt" || true)"
 if grep -qiE "$quota_re" <<< "$err_lines"; then
   # head 也會提早關管線 → 一樣要 || true。
   first_err="$(grep -iE "$quota_re" <<< "$err_lines" | head -n 1 || true)"
-  echo "CONSULT_UNAVAILABLE_QUOTA: 疑似 codex 配額/認證失敗（未確證，exit ${code}）。判準：逐字稿尾端的 codex 錯誤行命中配額/認證字樣 -- $first_err 。停止重試諮詢，向使用者回報；經同意可跑 super-mode.sh off 降級為一般模式。transcript: $log$(transcript_note)" >&2
+  # 討論模式不提 off：旗標與憑證是全機共用的單一檔，沒開超級模式的 session 照做會中斷別的 session，還會清掉舊逐字稿。
+  if [ "$nocred" -eq 1 ]; then next_step="本輪以純 Claude 結論交付"
+  else next_step="超級模式若是本 session 開的，經使用者同意並先保全逐字稿後，才可跑 super-mode.sh off 降級為一般模式；不是本 session 開的就不要關"; fi
+  echo "CONSULT_UNAVAILABLE_QUOTA: 疑似 codex 配額/認證失敗（未確證，exit ${code}）。判準：逐字稿尾端的 codex 錯誤行命中配額/認證字樣 -- $first_err 。停止重試諮詢，向使用者回報；${next_step}。transcript: $log$(transcript_note)" >&2
   exit 42
 fi
 hint=""
 if grep -qiE "$quota_re" <<< "$tail_txt"; then
   hint=" （附註：逐字稿尾端出現配額/認證相關字樣，但不在 codex 的錯誤行上，故未據此判定；若你懷疑真的是額度問題，請自行檢視逐字稿。）"
 fi
-echo "codex-consult: codex exited [$code] -- no credential written. transcript: $log$(transcript_note)$hint" >&2
+echo "codex-consult: codex exited [$code] -- no credential written. transcript: $log$(transcript_note)$hint$(codex_error_note "$stderr_text")" >&2
 exit "$code"

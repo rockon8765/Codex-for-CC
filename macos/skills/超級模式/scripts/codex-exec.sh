@@ -7,8 +7,9 @@
 #   codex-exec.sh -d <dir> -p "<brief>"   (DEPRECATED stage 1: warns, still runs;
 #                                          -p together with -f is now a hard error)
 #   -q  quiet: stdout 只印一行摘要（配 run_in_background 派工建議一律帶）
-#   -o  最終回覆另存一份到這個路徑。codex 一律先寫本次專屬的
-#       ~/.claude/super-mode-logs/codex_exec_<ts>_last.txt（--output-last-message），確認有內容才複製過去。
+#   -o  派工成功時，最終回覆另存一份到這個路徑。codex 一律先寫本次專屬的
+#       ~/.claude/super-mode-logs/codex_exec_<ts>_last.txt（--output-last-message），exit 0、逐字稿完整、
+#       確認有內容才複製過去；失敗時這個檔不動，本次回覆只留在 _last.txt。
 #   codex 回 0 但沒有本次最終回覆 → exit 46 + EXEC_LAST_MESSAGE_MISSING；複製到 -o 失敗 → exit 46 + EXEC_OUTFILE_FAILED。
 #   -s  JSON schema 檔路徑(--output-schema, opt-in)：讓最終回覆符合固定結構、好機器驗收
 # 派工一律 run_in_background:true（重任務常超過前景時限）。gate 不無條件放行本腳本(I4)。
@@ -110,6 +111,23 @@ transcript_note() {
     printf ' 逐字稿不完整（%s）。' "$transcript_error"
   fi
 }
+# 一般失敗時附上 codex 自己的錯誤行原文，不下原因判斷。取 stderr 尾 40 行裡**最後一條**行首 ERROR：前面常有
+# 多行 `ERROR: Reconnecting… n/5`；分大小寫，才不會抓到 worker 跑 git／編譯器印的 `error: …`。沒有 ERROR 行時，只有沒看到啟動橫幅（例如 PATH 上找不到 codex）才退回
+# stderr 第一行；啟動過的話尾端多半是推理軌跡，附上去只會誤導。codex-consult.sh 與 codex-exec.sh 各一份，要一起改。
+# ⚠️ pipefail 之下不接 `| head`：head 提早關管線會讓上游收 SIGPIPE。`| tail -n 1` 會讀完輸入，`grep -m 1` 直接讀 here-string。
+codex_error_note() {  # codex_error_note <stderr 全文>
+  _label="codex 最後的錯誤行（原文）"
+  _tail="$(tail -n 40 <<< "$1" || true)"
+  _line="$(grep -E '^[[:space:]]*ERROR([^0-9A-Za-z]|$)' <<< "$_tail" | tail -n 1 || true)"
+  if [ -z "$_line" ] && ! grep -q '^OpenAI Codex v' <<< "$1"; then
+    _label="stderr 沒有 codex 啟動橫幅，第一行（原文）"
+    _line="$(grep -m 1 -vE '^[[:space:]]*(Reading prompt from stdin.*|tokens used|[0-9,.[:space:]]*)$' <<< "$1" || true)"
+  fi
+  _line="$(printf '%s' "$_line" | LC_ALL=C tr '\000-\037\177' ' ' || true)"
+  [ -n "$_line" ] || return 0
+  if [ "${#_line}" -gt 300 ]; then _line="${_line:0:300}…"; fi
+  printf ' %s：%s' "$_label" "$_line"
+}
 # 本次專屬的最終回覆檔：codex 一律寫這裡（檔名帶本次 stamp，不可能是舊檔），確認有內容後才交付到 -o。
 # ⚠️ 不讓 codex 直接寫 -o（2026-11-18）：-o 指到既有檔而 codex 這次沒寫時，舊內容會被當成本次結果。
 last_run="$logdir/codex_exec_${stamp}_last.txt"
@@ -188,12 +206,12 @@ fi
 #    （2026-08-19 Codex 第七輪抓到。）
 rm -f "$brief_tmp" "$err_tmp" || true
 
-# 本次最終回覆：有內容才算數；有 -o 就交付過去。
+# 本次最終回覆：有內容才算數；有 -o 而且派工成功才交付過去。失敗也交付的話，會蓋掉同一路徑上次成功的結果。
 # ⚠️ 這一段在擷取 code 之後、裁決之前：一律用 `if` 包，不得有可以中止的裸指令（理由見上方 rm 的註解）。
 last_ok=0
 if has_text "$last_run"; then last_ok=1; fi
 deliver_err=""
-if [ "$last_ok" -eq 1 ] && [ -n "$outfile" ]; then
+if [ "$last_ok" -eq 1 ] && [ -n "$outfile" ] && [ "$code" -eq 0 ] && [ -z "$transcript_error" ]; then
   if deliver_err="$(cp -f -- "$last_run" "$outfile" 2>&1)"; then
     deliver_err=""
   elif [ -z "$deliver_err" ]; then
@@ -201,24 +219,19 @@ if [ "$last_ok" -eq 1 ] && [ -n "$outfile" ]; then
   fi
 fi
 # 錯誤訊息裡的「本次最終回覆在哪」：只指向確實是本次產物的檔，免得主線去讀不存在的檔或 -o 的舊檔。
-if [ "$last_ok" -ne 1 ]; then
-  last_note="（本次沒有產生）"
-elif [ -n "$deliver_err" ]; then
-  last_note="${last_run}（寫不進 -o 目標 ${outfile}）"
-else
-  last_note="$out"
-fi
+last_note="$last_run"
+if [ "$last_ok" -ne 1 ]; then last_note="（本次沒有產生）"; fi
+stale_note=""
+if [ -n "$outfile" ]; then stale_note=" -o 目標 ${outfile} 沒有更新；裡面若有內容，是先前留下的。"; fi
 
 if [ "$code" -eq 0 ]; then
   # codex 成功但逐字稿寫壞 → 不得回報成功：派工的逐字稿是後續驗收的唯一依據。
   if [ -n "$transcript_error" ]; then
-    echo "EXEC_TRANSCRIPT_FAILED: codex 成功 (exit 0)，但逐字稿寫入失敗 -- $transcript_error transcript(可能不完整): $log ; last message: ${last_note}" >&2
+    echo "EXEC_TRANSCRIPT_FAILED: codex 成功 (exit 0)，但逐字稿寫入失敗 -- $transcript_error transcript(可能不完整): $log ; last message: ${last_note}${stale_note}" >&2
     exit 46
   fi
   # codex 成功但沒有本次的最終回覆 → 不得回報成功：它是主線收工審查的第一份輸入（SKILL 核心規則第 6 條），缺件等於少了驗收材料。
   if [ "$last_ok" -ne 1 ]; then
-    stale_note=""
-    if [ -n "$outfile" ]; then stale_note=" -o 目標 ${outfile} 沒有更新；裡面若有內容，是先前留下的。"; fi
     echo "EXEC_LAST_MESSAGE_MISSING: codex 成功 (exit 0)，但沒有產生本次的最終回覆（${last_run} 不存在或只有空白）。worker 可能已經改檔：先核對 git status／git diff 與逐字稿，不要直接重派。${stale_note} transcript: ${log}" >&2
     exit 46
   fi
@@ -228,7 +241,7 @@ if [ "$code" -eq 0 ]; then
   fi
   echo "exec OK -- transcript: $log ; last message: ${out}${root_note}"
 else
-  # 非零：原樣傳回退出碼，並附上本次有沒有最終回覆。
-  echo "codex-exec: codex exited [$code]. transcript: $log$(transcript_note) ; last message: ${last_note}" >&2
+  # 非零：原樣傳回退出碼，並附上本次有沒有最終回覆，以及 codex 自己的錯誤行。
+  echo "codex-exec: codex exited [$code]. transcript: $log$(transcript_note) ; last message: ${last_note}${stale_note}$(codex_error_note "$stderr_text")" >&2
 fi
 exit "$code"

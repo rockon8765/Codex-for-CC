@@ -84,7 +84,7 @@ SKILL.md 的 §2 / §3 / §3.5 / §5、收尾與失敗處理的詳細範本與�
 > **設計理由**：「授權內裁量」只在各選項對全部 AC 的可觀察結果等價時才成立——放寬成「低風險歧義可自行續行」等於授權 worker **解讀規格契約**。`codex exec` 是**單輪背景任務**，沒有「停下來問 Claude」這回事，所以缺脈絡的正確語義是回 `BLOCKED` 而非提問；簡報也不設進度回報欄位——背景執行＋逐字稿落地已覆蓋。派工簡報以上方固定核心為底，官方 `codex:gpt-5-4-prompting` 的 recipe 範本不適用——其檔頭「診斷／修復類預設 write mode」與 SKILL §1 spec-first 相衝。`codex-exec` 走 stdin 純文字、路徑上沒有 XML parser，所以只有大段附件才用 XML 圈起來（見上表）。
 
 派工方式（擇一）：
-1. **Codex CLI 可用** → 先確認有 20 分鐘內諮詢憑證（exec 受 gate 攔，沒憑證會被擋）。用 Write 工具把簡報寫進 scratchpad（gate 豁免路徑），用 PowerShell 工具 `scripts/codex-exec.ps1 -Dir <repo> -PromptFile <brief> -Quiet`，**`run_in_background: true` 跑**（重任務常超過工具 10 分鐘上限）。逐字輸出存 `~/.claude/super-mode-logs/codex_exec_<ts>.txt`，最終回覆落地 `codex_exec_<ts>_last.txt`（`--output-last-message`，可用 `-OutFile` 另存一份；`-SchemaFile <schema.json>` 可讓最終回覆符合固定 JSON schema、好機器驗收）。帶 `-SchemaFile` 時，簡報的「輸出合約」那一格改寫成以該 schema 為輸出格式：最終回覆只輸出符合 schema 的 JSON，不保留兩段式分段。收工後的審查輸入照 SKILL 核心規則第 6 條（worker 最終回覆、`git status`、完整變更集合；未追蹤的新檔 `git diff` 看不到）；逐字稿只在驗收證據不足、退回重做或除錯時抽段讀。
+1. **Codex CLI 可用** → 先確認有 20 分鐘內諮詢憑證（exec 受 gate 攔，沒憑證會被擋）。用 Write 工具把簡報寫進 scratchpad（gate 豁免路徑），用 PowerShell 工具 `scripts/codex-exec.ps1 -Dir <repo> -PromptFile <brief> -Quiet`，**`run_in_background: true` 跑**（重任務常超過工具 10 分鐘上限）。逐字輸出存 `~/.claude/super-mode-logs/codex_exec_<ts>.txt`，最終回覆落地 `codex_exec_<ts>_last.txt`（`--output-last-message`，可用 `-OutFile` 另存一份，只在派工成功時寫入，失敗時該檔不動；`-SchemaFile <schema.json>` 可讓最終回覆符合固定 JSON schema、好機器驗收）。帶 `-SchemaFile` 時，簡報的「輸出合約」那一格改寫成以該 schema 為輸出格式：最終回覆只輸出符合 schema 的 JSON，不保留兩段式分段。收工後的審查輸入照 SKILL 核心規則第 6 條（worker 最終回覆、`git status`、完整變更集合；未追蹤的新檔 `git diff` 看不到）；逐字稿只在驗收證據不足、退回重做或除錯時抽段讀。
 2. **無 CLI** → 把簡報輸出給使用者，貼到 Codex 執行。
 
 ### 逾時與長跑（細節）
@@ -116,7 +116,7 @@ SKILL.md 的 §2 / §3 / §3.5 / §5、收尾與失敗處理的詳細範本與�
 
 簡報**一律用 Write 工具寫進 scratchpad**，理由有三，都是實際會被擋的路徑：
 1. **為什麼是 scratchpad**：它在 gate 豁免路徑內；shell 寫檔**不在**豁免內，用 shell 產簡報會被擋成繞圈。
-2. **為什麼不能用 Bash 包 `powershell -Command` 呼叫腳本**：腳本放行 regex 只接受腳本檔名之前不含引號、`; & | < >`、反引號的字元（指令最開頭的 `&` 與一個引號除外，見下方「豁免」條）；Bash-wrapper 一般寫成 `powershell -Command "& '<腳本路徑>' …"`，中途的引號與 `&` 讓它不符合這個形狀，一樣會被擋。不加引號的 `powershell -File <路徑> …` 反而會因同一條寬鬆前綴命中放行——屬 [`GATE-SAFE-PREFIX`](https://github.com/rockon8765/Codex-for-CC/blob/main/docs/backlog.md#GATE-SAFE-PREFIX) 缺陷，不是支援的用法。
+2. **為什麼不能用 Bash 包 `powershell -Command` 呼叫腳本**：gate 只放行直接呼叫，也就是指令開頭（可選的 `&`）就是腳本路徑（見下方「豁免」條）。`powershell -Command "& '<腳本路徑>' …"` 與 `pwsh -File <路徑> …` 前面都多了別的程式，照一般指令要憑證。
 3. **為什麼不用 inline `-Prompt`**：簡報含 `;` `|` `&` 等標點時，會被 gate 的指令解析誤判成串接指令。`-Prompt` 已 deprecated（stage 1：仍可跑但出警告；同時給 `-Prompt` 與 `-PromptFile` 直接報錯），一律用 `-PromptFile`。用 PowerShell 工具跑 `scripts/codex-consult.ps1 -Dir <repo> -PromptFile <brief.txt>`（設定 `--sandbox read-only --ephemeral`，但不等於完全隔離，見下方「諮詢權限界線」；工具 timeout 360000ms）。Claude 統合後決定；逐字稿自動存 `~/.claude/super-mode-logs/codex_consult_<ts>.txt`。
 
 **諮詢權限界線**（維護來源在這裡，SKILL §3.5 只留摘要；追蹤項是 backlog `EXECPOLICY-ALLOW-INHERIT` 與 `CONNECTOR-EXPOSURE`）：consult 設定了 `--sandbox read-only --ephemeral`，但這不代表整體唯讀，也不代表只存取你給的證據。
@@ -151,8 +151,7 @@ execpolicy 的 `prefix_rule` 是 **argv 前綴比對**——允許的前綴後�
 - **豁免**：
   - **檔案工具寫入 scratchpad（系統 Temp）與 `~/.claude`** 免憑證；shell 寫檔不在豁免內。兩類檔不豁免：安全關鍵檔（`settings.json`、`settings.local.json`、`hooks\`、`.super-mode-*` 旗標與憑證、`.codex-check-last`、`.codex-check-baseline`；防自我提權），以及會被自動載入執行的檔名（`conftest.py`、`pytest.ini`、`package.json`、`Makefile`、`*.ps1` 等）。
   - 判定順序造成兩個邊角：帶 `-Scope` 時，scope 外暫存路徑上的「自動執行檔名」雖不豁免，接著仍會被範圍捷徑放行；專案本身放在暫存根底下時，scope 內的一般檔會被暫存豁免直接放行、不需憑證（豁免判定排在範圍判定之前）。
-  - **腳本呼叫**：`codex-consult.ps1`／`codex-check.ps1`／`super-mode.ps1` 的呼叫免憑證；`codex-exec.ps1`（workspace-write 執行者）不在其中，派工要先有憑證。放行的形狀是：指令開頭（可選的 `&` 呼叫運算子與一個引號之後）到腳本檔名之前，只有不含引號、`; & | < >`、反引號的字詞。串接、替換、破壞性字樣只檢查腳本檔名之後的參數尾巴，而且判定不理會引號：參數（含 `-Dir` 路徑）裡的 `& ; | < >`、反引號或 `$(` 即使在引號內也算串接，諮詢本身因此可能在無憑證時被擋（復原表第 3 列）。
-  - 已知缺陷（backlog `GATE-SAFE-PREFIX`）：腳本檔名之前的比對太寬，`rm -rf <dir> super-mode.ps1` 這類動詞在前、腳本名在後的指令會免憑證放行，`git push … super-mode.ps1` 也不觸發收尾降級。這不是可用的寫法。
+  - **腳本呼叫**：`codex-consult.ps1`／`codex-check.ps1`／`super-mode.ps1` 的呼叫免憑證；`codex-exec.ps1`（workspace-write 執行者）不在其中，派工要先有憑證。只放行直接呼叫：指令開頭（可選的 `&` 呼叫運算子）就是腳本路徑；路徑含空白或括號要加引號。`git commit … codex-check.ps1`、`pwsh -File …` 這類前面有別的指令的不行，照一般指令判。串接、替換、破壞性字樣只檢查腳本檔名之後的參數尾巴，而且判定不理會引號：參數（含 `-Dir` 路徑）裡的 `& ; | < >`、反引號或 `$(` 即使在引號內也算串接，諮詢本身因此可能在無憑證時被擋（復原表第 3 列）。
 - **憑證**：`codex-consult.ps1` 成功後寫 `~/.claude/.super-mode-consult-ok`（JSON，`repo`＝諮詢綁定的專案，也就是 `-Dir` 字串），有效 20 分鐘；hook 要求後續動作的路徑落在該 `repo` 底下。比對是字串前綴（不分大小寫與斜線方向），所以 `-Dir .`、8.3 短名對長名、junction 對實際路徑都會被當成另一個專案（backlog `CREDENTIAL-REPO-ALIAS`）。舊格式（純時間戳）的憑證只驗時間。
   - **比對的是哪個路徑**：Bash／PowerShell／Monitor 比 session `cwd`，不看指令裡的 `cd`、`git -C` 或腳本的 `-Dir`；檔案工具比 `file_path`。拒絕訊息「本動作在 …」印的就是這個路徑，憑證的 `repo` 要同時涵蓋兩者。
   - **收尾動作**（git commit／push／merge／rebase、publish、deploy、terraform apply、gh pr create／merge）放行後，憑證的剩餘有效期縮短為最多 3 分鐘（原本剩不到 3 分鐘的不會延長）；同一條指令內的 `git commit ... && git push` 不受影響，下一個里程碑要重新諮詢。內建工具中 `Artifact`（發佈）同樣消耗憑證，`ScheduleWakeup`／`Enter·ExitWorktree` 不消耗。
@@ -258,9 +257,11 @@ plugin manager——它同樣寫這個檔），都要重跑
 - `super-mode.ps1 -Cleanup` 只清逐字稿：範圍與 `-Off` 相同、不碰旗標與憑證；`-Cleanup -DryRun` 只報符合條件的檔數與位元組數；刪除或列舉失敗在 stderr 印 `CLEANUP_ERROR` 並 exit 1。適用於日常只跑討論模式（`codex-consult.ps1 -NoCredential`）、從不開關超級模式的情況。
 
 ## 失敗 runbook（SKILL「Codex 失敗時」的細節）
-- **疑似額度／認證失敗**：判準是 tuple——exit 42 且 stderr 出現 `CONSULT_UNAVAILABLE_QUOTA`，兩者缺一不可。只看到 exit 42 而沒有哨兵，是 codex 自己的退出碼（`exit 42` 的命名空間本來就會撞），照一般失敗處理。命中 tuple 也只代表「疑似、未確證」：判準是逐字稿尾端的 codex 錯誤行命中配額／認證字樣，手上沒有真正的配額失敗樣本可以校準它，所以把哨兵訊息與逐字稿路徑原樣轉述，不對使用者斷言「額度用盡」。命中時停手、不重試諮詢，向使用者回報現況與選項；經使用者同意可跑 `scripts/super-mode.ps1 -Off` 降級為一般模式（跑之前先保全逐字稿），由 Claude 完成剩餘工作。連續諮詢失敗 2 次以上也回報使用者。
+- **疑似額度／認證失敗**：判準是 tuple——exit 42 且 stderr 出現 `CONSULT_UNAVAILABLE_QUOTA`，兩者缺一不可。只看到 exit 42 而沒有哨兵，是 codex 自己的退出碼（`exit 42` 的命名空間本來就會撞），照一般失敗處理。命中 tuple 也只代表「疑似、未確證」：判準是逐字稿尾端的 codex 錯誤行命中配額／認證字樣，手上沒有真正的配額失敗樣本可以校準它，所以把哨兵訊息與逐字稿路徑原樣轉述，不對使用者斷言「額度用盡」。命中時停手、不重試諮詢，向使用者回報現況與選項；討論模式（`-NoCredential`）到此為止，本輪以純 Claude 結論交付；超級模式是本 session 開的，才可在使用者同意、先保全逐字稿之後跑 `scripts/super-mode.ps1 -Off` 降級為一般模式，由 Claude 完成剩餘工作（旗標與憑證是全機共用的單一檔，不是自己開的就不要關）。連續諮詢失敗 2 次以上也回報使用者。
 - **exit 46**＝逐字稿或暫存 I/O 不可用或寫壞，屬環境問題、不是額度問題，不會鑄造新憑證（既有憑證不動）。可能發生在呼叫 codex 之前（`CONSULT_TRANSCRIPT_UNAVAILABLE`，哨兵註明「尚未呼叫 codex」），也可能是 codex 已以 exit 0 結束、但逐字稿或暫存檔 I/O 出錯（`CONSULT_TRANSCRIPT_FAILED`：Codex 已執行，但輸出尚未經判準驗證、稽核檔可能不完整，不能當成有效諮詢）。看哨兵分辨，不能只看裸 exit 46。
-- **安全政策拒答**：headless 的 consult／exec 遇到 Codex 端的安全 safeguard 拒答（cyber／bio 政策錯誤）時，stderr 只有 `ERROR: <伺服器訊息>`（內容提到 cybersecurity 風險這類字樣；帶安全稽核味的簡報可能命中），Codex 直接結束，CLI 不自動重試。這是具名的非配額失敗：照一般失敗處理，把訊息與逐字稿路徑原樣回報使用者，不算配額，也不自行重試或換模型。Codex TUI 對模型目錄標示 Daybreak 不適用的模型（例如 gpt-6.3-astra）另有一則通知，那是互動介面的文案，headless 不會出現，以實際錯誤訊息判讀。
+- **一般失敗的原因**：`codex exited [n]` 訊息會附上 stderr 尾 40 行裡最後一條行首 `ERROR` 的原文（去控制字元、截到 300 字）；沒有 ERROR 行、也沒看到 codex 啟動橫幅時改附 stderr 第一行，通常是找不到 codex。腳本只轉述、不判斷原因，下面兩條與登入失效都要看訊息內容分辨。登入失效（`access token could not be refreshed`）也走這裡、不算 42：2026-10-24 的實例重跑一次就成功；再失敗就請使用者重新登入。
+- **模型容量不足**：訊息是 `Selected model is at capacity. Please try a different model.`，屬暫時性。可隔一會兒重試一次，計入「連續失敗 2 次就停」的上限；不照訊息的建議自行換模型。派工重試前先核對 worker 有沒有改檔（SKILL 核心規則第 6 條）。
+- **安全政策拒答**：headless 的 consult／exec 遇到 Codex 端的安全 safeguard 拒答（cyber／bio 政策錯誤）時，stderr 尾端是 `ERROR: <伺服器訊息>`，內容提到 cybersecurity 風險這類字樣（帶安全稽核味的簡報可能命中）。判準是內容，不是外形：別的伺服器錯誤也長那樣。Codex 直接結束，CLI 不自動重試。這是具名的非配額失敗：照一般失敗處理，把訊息與逐字稿路徑原樣回報使用者，不算配額，也不自行重試或換模型。Codex TUI 對模型目錄標示 Daybreak 不適用的模型（例如 gpt-6.3-astra）另有一則通知，那是互動介面的文案，headless 不會出現，以實際錯誤訊息判讀。
 
 ## 本機備註（腳本已封裝的坑）
 Codex CLI 裝於 `C:\npm`：三支腳本都呼叫 `C:\npm\codex.cmd`、刻意避開 `codex.ps1` shim；`codex exec` 等呼叫都經 fresh child `cmd.exe /d /s /c` 啟動（只有 codex-check 的 `--version` 查詢是 PowerShell 直接呼叫該 `.cmd`）；consult／exec 的簡報正規化成 UTF-8 暫存檔後以 stdin 重導向餵入；一律加 `--skip-git-repo-check`。Codex 沙箱進不到 WSL UNC 路徑（`\\wsl.localhost\...`），改由 Claude 讀檔、把證據餵給設定 `--sandbox read-only` 的 Codex 提供第二意見（權限界線見 §3.5）。諮詢／派工逐字稿與最終回覆都在 `~/.claude/super-mode-logs/`。

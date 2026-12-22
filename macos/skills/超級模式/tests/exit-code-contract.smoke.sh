@@ -13,7 +13,7 @@
 # ⚠️ 本檔在開發機是用 Git Bash（bash 5.x/Cygwin）跑的，**不是** macOS 的 bash 3.2、
 #    也不是真 Linux。BSD 與 GNU 的 tee／chmod 行為差異未涵蓋 —— 原生機器請重跑本檔。
 #
-# ⚠️ 未涵蓋：鑄證路徑（本檔一律帶 -n）、真 codex、逾時、串流中斷。
+# ⚠️ 未涵蓋：成功鑄證的路徑（除 4v 外一律帶 -n）、真 codex、逾時、串流中斷。
 #
 # 開發過程中本檔抓到兩個我自己引進、而 `bash -n` 完全看不出來的缺陷，留作教訓：
 #   A. `code=${PIPESTATUS[0]}` 這個**賦值本身**會重設 PIPESTATUS，下一行讀 [1] 在 set -u
@@ -91,7 +91,7 @@ if [ -n "$missing" ]; then
 fi
 
 pass=0; fail=0; failed=""
-EXPECTED_CHECKS=47   # 只證明「沒少跑案」，不證明案子有牙齒
+EXPECTED_CHECKS=57   # 只證明「沒少跑案」，不證明案子有牙齒
 
 chk() {
   if [ "$2" = "$3" ]; then pass=$((pass+1)); else
@@ -109,7 +109,7 @@ chkm() { # chkm <name> <haystack> <needle> <should-match:1|0>
 # 明確釘住而不是「繼承」——不釘的話同一支測試在不同機器上測到的東西不一樣。
 RUN_LC="${RUN_LC:-${LC_ALL:-${LANG:-C}}}"
 
-run() { # run <fake_exit> <stdout> <stderr> [lock]
+run() { # run <fake_exit> <stdout> <stderr> [lock]；RUN_NOCRED="" 改跑鑄證模式（預設帶 -n）
   safe_root || exit 2
   chmod -R u+w "$root/home" 2>/dev/null || true
   rm -rf "$root/home/.claude/super-mode-logs"
@@ -122,7 +122,7 @@ run() { # run <fake_exit> <stdout> <stderr> [lock]
   FAKE_LOCK_LOG="${4:-0}" \
   FAKE_EXIT="$1" FAKE_OUT_FILE="$root/fake-out.txt" FAKE_ERR_FILE="$root/fake-err.txt" \
   HOME="$root/home" PATH="$root/stub:$PATH" LC_ALL="$RUN_LC" \
-    "$SUT_BASH" "$SUT" -d "$root/repo" -f "$root/brief.md" -n > "$root/o.txt" 2> "$root/e.txt"
+    "$SUT_BASH" "$SUT" -d "$root/repo" -f "$root/brief.md" ${RUN_NOCRED--n} > "$root/o.txt" 2> "$root/e.txt"
   RC=$?
   OUT="$(cat "$root/o.txt")"; ERR="$(cat "$root/e.txt")"
   RAN="$(grep -c RAN "$root/trace" 2>/dev/null)"; RAN="${RAN:-0}"
@@ -235,6 +235,44 @@ run 7 "" "$big_err"
 chk  "4h 大量 quota ERROR 仍要判成 42"  "$RC" "42"
 chkm "4i 大量輸出時哨兵仍在 stderr"      "$ERR" "CONSULT_UNAVAILABLE_QUOTA" 1
 
+echo "§4d 失敗訊息：配額建議分模式、一般失敗附 codex 的錯誤行（2026-12-22）"
+# 旗標與憑證是全機共用的單一檔：討論模式（-n）不得叫人關超級模式。
+run 1 "" "ERROR: usage limit reached"
+chkm "4t 討論模式的配額訊息不提 off"       "$ERR" "super-mode.sh off" 0
+chkm "4u 討論模式改寫成以純 Claude 結論交付" "$ERR" "本輪以純 Claude 結論交付" 1
+RUN_NOCRED="" run 1 "" "ERROR: usage limit reached"
+chkm "4v 非討論模式：本 session 開的、先保全逐字稿才可關" "$ERR" "超級模式若是本 session 開的，經使用者同意並先保全逐字稿後，才可跑 super-mode.sh off" 1
+banner="OpenAI Codex v0.179.0
+--------"
+capacity="ERROR: Selected model is at capacity. Please try a different model."
+# 真實形狀：前面多行 Reconnecting，最後一條才是原因，後面還有 tokens used 與數字行。
+run 1 "" "$banner
+ERROR: Reconnecting... 1/5
+ERROR: Reconnecting... 5/5
+$capacity
+tokens used
+21,082"
+chkm "4w 附上最後一條 ERROR 原文"          "$ERR" "codex 最後的錯誤行（原文）：$capacity" 1
+chk  "4x 退出碼不變、不附雜訊"              "$RC $(grep -cE 'Reconnecting|tokens used|21,082|CONSULT_UNAVAILABLE_QUOTA' <<< "$ERR")" "1 0"
+run 1 "" "codex-consult.sh: line 1: codex: command not found
+second line"
+chkm "4y codex 沒啟動時附 stderr 第一行"    "$ERR" "第一行（原文）：codex-consult.sh: line 1: codex: command not found" 1
+# 真實案例重跑一次就成功：歸入 42 會變成停止重試。
+run 1 "" "$banner
+ERROR: Your access token could not be refreshed because you have since logged out or signed in to another account. Please sign in again."
+chk  "4z access token 失效不判 42"          "$RC" "1"
+run 1 "" "$banner
+ERROR: A$(printf '\033\007')B$(printf '%*s' 400 '' | tr ' ' 'x')TAIL"
+chkm "4aa 去控制字元"                       "$ERR" "ERROR: A  Bxxxx" 1
+chkm "4ab 截長"                             "$ERR" "TAIL" 0
+# 小寫 error: 是 worker 跑的工具印的，不是 codex 的錯誤行。
+run 1 "" "$banner
+error: pathspec 'x' did not match any file(s)
+some reasoning trace
+tokens used
+21,082"
+chkm "4ac 啟動過但沒有 ERROR 行時不亂附"     "$ERR" "原文" 0
+
 echo "§5 preflight：logdir 位置是個檔案 → 呼叫 codex 之前就停"
 safe_root || exit 2
 chmod -R u+w "$root/home" 2>/dev/null || true
@@ -287,7 +325,7 @@ if [ -z "$trigger_locale" ]; then
     # ⚠️ **不要**補假的 PASS 讓尾行維持 22/0 —— 自動化入口只讀摘要，補了就分不出
     #    「跑完 22 案」與「跳過 locale 維度」。改成降低期望案數，並在**摘要行**留標記。
     locale_skipped=1
-    EXPECTED_CHECKS=44
+    EXPECTED_CHECKS=54
   else
     echo "  FAIL  找不到 charmap 非 ASCII 的 locale ⇒ locale 維度無法驗證。"
     echo "        這是 hard fail 而不是 skip：靜靜略過會讓「全綠」失去意義。"

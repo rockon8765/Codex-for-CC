@@ -383,6 +383,22 @@ function Get-TranscriptNote {
   if ($transcriptErrors.Count -eq 0) { return "" }
   return " ⚠️ 逐字稿不完整（" + $transcriptErrors[0] + "），上面的判斷是以記憶體捕捉的輸出做的。"
 }
+# 一般失敗時附上 codex 自己的錯誤行原文，不下原因判斷。取 stderr 尾 40 行裡**最後一條**行首 ERROR：前面常有
+# 多行 `ERROR: Reconnecting… n/5`；分大小寫，才不會抓到 worker 跑 git／編譯器印的 `error: …`。沒有 ERROR 行時，只有沒看到啟動橫幅（例如找不到 codex.cmd）才退回
+# stderr 第一行；啟動過的話尾端多半是推理軌跡，附上去只會誤導。codex-consult.ps1 與 codex-exec.ps1 各一份，要一起改。
+function Get-CodexErrorNote([string]$text) {
+  $lines = @("$text" -split "`r?`n")
+  $label = 'codex 最後的錯誤行（原文）'
+  $line = @($lines | Select-Object -Last 40 | Where-Object { $_ -cmatch '^\s*ERROR([^0-9A-Za-z]|$)' }) | Select-Object -Last 1
+  if (-not $line -and $text -notmatch '(?m)^OpenAI Codex v') {
+    $label = 'stderr 沒有 codex 啟動橫幅，第一行（原文）'
+    $line = @($lines | Where-Object { $_ -notmatch '^\s*(Reading prompt from stdin.*|tokens used|[\d,.\s]*)$' }) | Select-Object -First 1
+  }
+  if (-not $line) { return '' }
+  $line = ($line -replace '[\x00-\x1f\x7f]', ' ').Trim()
+  if ($line.Length -gt 300) { $line = $line.Substring(0, 300) + '…' }
+  return ' ' + $label + '：' + $line
+}
 
 try {
   # stderr 導到獨立檔(編號佔位符 {3})；不可用 2>&1(會回灌 stdout)。$LASTEXITCODE 仍是 codex 退出碼。
@@ -576,12 +592,15 @@ if ($code -eq 0) {
   $quotaHintLines = @($tailLines | Where-Object { $_ -match $quotaRe })
 
   if ($quotaErrLines.Count -gt 0) {
+    # 討論模式不提 -Off：旗標與憑證是全機共用的單一檔，沒開超級模式的 session 照做會中斷別的 session，還會清掉舊逐字稿。
+    $nextStep = $(if ($NoCredential) { "本輪以純 Claude 結論交付" }
+      else { "超級模式若是本 session 開的，經使用者同意並先保全逐字稿後，才可跑 super-mode.ps1 -Off 降級為一般模式；不是本 session 開的就不要關" })
     # 用 [Console]::Error 而非 Write-Warning：$WarningPreference='Stop' 下 Write-Warning 會變成
     # 終止性例外，程式走不到下一行的 exit → 退出碼契約塌成 1（兩 host 實測）。另外 warning stream
     # 跨 process 會落到 OS stdout，呼叫端在 stderr 根本看不到這個哨兵。
     [Console]::Error.WriteLine("CONSULT_UNAVAILABLE_QUOTA: 疑似 codex 配額/認證失敗（未確證，exit $code）。" +
       "判準：逐字稿尾端的 codex 錯誤行命中配額/認證字樣 -- " + $quotaErrLines[0].Trim() +
-      " 。停止重試諮詢，向使用者回報；經同意可跑 super-mode.ps1 -Off 降級為一般模式。transcript: $log" + (Get-TranscriptNote))
+      " 。停止重試諮詢，向使用者回報；" + $nextStep + "。transcript: $log" + (Get-TranscriptNote))
     exit 42
   }
   $hint = ""
@@ -590,6 +609,6 @@ if ($code -eq 0) {
     $hint = " （附註：逐字稿尾端出現配額/認證相關字樣，但不在 codex 的錯誤行上，故未據此判定；" +
       "若你懷疑真的是額度問題，請自行檢視逐字稿。）"
   }
-  [Console]::Error.WriteLine("codex-consult: codex exited [$code] -- no credential written. transcript: $log" + (Get-TranscriptNote) + $hint)
+  [Console]::Error.WriteLine("codex-consult: codex exited [$code] -- no credential written. transcript: $log" + (Get-TranscriptNote) + $hint + (Get-CodexErrorNote $stderrText))
 }
 exit $code

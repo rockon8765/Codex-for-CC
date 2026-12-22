@@ -11,8 +11,9 @@
   會被 consult-gate 的指令解析誤判成串接指令而擋下。同時給 -Prompt 與 -PromptFile 現在
   直接報錯，不再靜默採用 -PromptFile。
 .PARAMETER OutFile
-  最終回覆另存一份到這個路徑。Codex 一律先寫本次專屬的 ~/.claude/super-mode-logs/codex_exec_<ts>_last.txt
-  （--output-last-message），確認有內容才複製過去。Codex 回 0 但沒有本次最終回覆 → exit 46 +
+  派工成功時，最終回覆另存一份到這個路徑。Codex 一律先寫本次專屬的 ~/.claude/super-mode-logs/codex_exec_<ts>_last.txt
+  （--output-last-message），exit 0、逐字稿完整、確認有內容才複製過去；失敗時這個檔不動，
+  本次回覆只留在 _last.txt。Codex 回 0 但沒有本次最終回覆 → exit 46 +
   EXEC_LAST_MESSAGE_MISSING；複製到 -OutFile 失敗 → exit 46 + EXEC_OUTFILE_FAILED。
 .EXAMPLE
   .\codex-exec.ps1 -Dir C:\proj -PromptFile <scratchpad>\task.txt
@@ -160,7 +161,22 @@ function Get-TranscriptNote {
   if ($transcriptErrors.Count -eq 0) { return "" }
   return " ⚠️ 逐字稿不完整（" + $transcriptErrors[0] + "）。"
 }
-
+# 一般失敗時附上 codex 自己的錯誤行原文，不下原因判斷。取 stderr 尾 40 行裡**最後一條**行首 ERROR：前面常有
+# 多行 `ERROR: Reconnecting… n/5`；分大小寫，才不會抓到 worker 跑 git／編譯器印的 `error: …`。沒有 ERROR 行時，只有沒看到啟動橫幅（例如找不到 codex.cmd）才退回
+# stderr 第一行；啟動過的話尾端多半是推理軌跡，附上去只會誤導。codex-consult.ps1 與 codex-exec.ps1 各一份，要一起改。
+function Get-CodexErrorNote([string]$text) {
+  $lines = @("$text" -split "`r?`n")
+  $label = 'codex 最後的錯誤行（原文）'
+  $line = @($lines | Select-Object -Last 40 | Where-Object { $_ -cmatch '^\s*ERROR([^0-9A-Za-z]|$)' }) | Select-Object -Last 1
+  if (-not $line -and $text -notmatch '(?m)^OpenAI Codex v') {
+    $label = 'stderr 沒有 codex 啟動橫幅，第一行（原文）'
+    $line = @($lines | Where-Object { $_ -notmatch '^\s*(Reading prompt from stdin.*|tokens used|[\d,.\s]*)$' }) | Select-Object -First 1
+  }
+  if (-not $line) { return '' }
+  $line = ($line -replace '[\x00-\x1f\x7f]', ' ').Trim()
+  if ($line.Length -gt 300) { $line = $line.Substring(0, 300) + '…' }
+  return ' ' + $label + '：' + $line
+}
 
 $Dir = $Dir.TrimEnd('\')
 if ($Dir -match '^[A-Za-z]:$') { $Dir += '\' }
@@ -300,7 +316,7 @@ finally {
   Remove-Item -LiteralPath $errFile -Force -ErrorAction SilentlyContinue
 }
 
-# 本次最終回覆：有內容才算數；有 -OutFile 就交付過去。
+# 本次最終回覆：有內容才算數；有 -OutFile 而且派工成功才交付過去。失敗也交付的話，會蓋掉同一路徑上次成功的結果。
 # ⚠️ 這一段在擷取 $code 之後、裁決之前：一律 try/catch，不得讓例外把退出碼蓋成 1。
 $lastOk = $false
 try {
@@ -310,7 +326,7 @@ try {
 }
 catch { $lastOk = $false }
 $deliverErr = ''
-if ($lastOk -and $outTarget) {
+if ($lastOk -and $outTarget -and $code -eq 0 -and $transcriptErrors.Count -eq 0) {
   try { [System.IO.File]::Copy($lastRun, $outTarget, $true) }
   catch {
     $deliverErr = "$($_.Exception.Message)"
@@ -318,21 +334,18 @@ if ($lastOk -and $outTarget) {
   }
 }
 # 錯誤訊息裡的「本次最終回覆在哪」：只指向確實是本次產物的檔，免得主線去讀不存在的檔或 -OutFile 的舊檔。
-$lastNote = $OutFile
-if (-not $lastOk) { $lastNote = '（本次沒有產生）' }
-elseif ($deliverErr) { $lastNote = $lastRun + '（寫不進 -OutFile 目標 ' + $outTarget + '）' }
+$lastNote = $(if ($lastOk) { $lastRun } else { '（本次沒有產生）' })
+$staleNote = $(if ($outTarget) { ' -OutFile 目標 ' + $outTarget + ' 沒有更新；裡面若有內容，是先前留下的。' } else { '' })
 
 if ($code -eq 0) {
   # codex 成功但逐字稿寫壞 → 不得回報成功。派工的逐字稿是後續驗收的唯一依據。
   if ($transcriptErrors.Count -gt 0) {
     [Console]::Error.WriteLine("EXEC_TRANSCRIPT_FAILED: codex 成功 (exit 0)，但逐字稿寫入失敗 -- " +
-      $transcriptErrors[0] + " 。transcript(可能不完整): $log ; last message: " + $lastNote)
+      $transcriptErrors[0] + " 。transcript(可能不完整): $log ; last message: " + $lastNote + $staleNote)
     exit 46
   }
   # codex 成功但沒有本次的最終回覆 → 不得回報成功：主線收工後只讀它與 git diff，缺件等於沒有驗收材料。
   if (-not $lastOk) {
-    $staleNote = ''
-    if ($outTarget) { $staleNote = ' -OutFile 目標 ' + $outTarget + ' 沒有更新；裡面若有內容，是先前留下的。' }
     [Console]::Error.WriteLine('EXEC_LAST_MESSAGE_MISSING: codex 成功 (exit 0)，但沒有產生本次的最終回覆（' + $lastRun +
       ' 不存在或只有空白）。worker 可能已經改檔：先核對 git status／git diff 與逐字稿，不要直接重派。' + $staleNote +
       ' transcript: ' + $log)
@@ -346,8 +359,8 @@ if ($code -eq 0) {
   }
   Write-Output ("exec OK -- transcript: $log ; last message: $OutFile" + $rootNote)
 } else {
-  # 非零：原樣傳回退出碼，並附上本次有沒有最終回覆。
+  # 非零：原樣傳回退出碼，並附上本次有沒有最終回覆，以及 codex 自己的錯誤行。
   [Console]::Error.WriteLine("codex-exec: codex exited [$code]. transcript: $log" + (Get-TranscriptNote) +
-    " ; last message: " + $lastNote)
+    " ; last message: " + $lastNote + $staleNote + (Get-CodexErrorNote $stderrText))
 }
 exit $code
