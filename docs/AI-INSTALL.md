@@ -551,15 +551,16 @@ if (Test-Path -LiteralPath $stale) { throw "安裝驗證失敗：FIX-PLAN.md 未
 > ```
 >
 > 這支 probe 是唯讀的，三平台同一條指令（在本 repo 的 checkout 根目錄跑）。
-> **不要在這裡自己判斷該怎麼修，照它的退出碼與印出來的判定走**：
+> **不要在這裡自己判斷該怎麼修，照它的退出碼與最後一行 `RESULT_CODE=` 走**
+> （中文判定只供閱讀：在非 UTF-8 的主控台擷取輸出時可能變亂碼，`RESULT_CODE` 是純 ASCII，不受影響）：
 >
 > | probe 結果 | 做法 |
 > |---|---|
 > | 退出碼 **1**（讀不到／形狀不合）| **停手**，先修好 settings 再重跑 |
 > | 退出碼 **3**（停手）| **停手**，人工判斷——見 [`MIGRATION`](MIGRATION-hook-settings-target.md) 第 2 節開頭 |
-> | 退出碼 0 ＋「兩邊都沒有 gate」 | **照本節往下加入** |
-> | 退出碼 0 ＋「正常，不用修」 | **已經裝好了，什麼都不要做** |
-> | 退出碼 0 ＋ 其他任何判定 | **不要在這裡加**——照它指的 A／B 做 [`MIGRATION`](MIGRATION-hook-settings-target.md) 第 2 節 |
+> | 退出碼 0 ＋ `RESULT_CODE=OK_NONE`（兩邊都沒有 gate） | **照本節往下加入** |
+> | 退出碼 0 ＋ `RESULT_CODE=OK_NORMAL`（正常，不用修） | **已經裝好了，什麼都不要做** |
+> | 退出碼 0 ＋ 其他任何 `RESULT_CODE` | **不要在這裡加**——照它指的 A／B 做 [`MIGRATION`](MIGRATION-hook-settings-target.md) 第 2 節 |
 >
 > `MIGRATION` 的標題寫「只影響 macOS／Linux」指的是 **A** 分支；
 > **B（重複註冊）三平台通用**，Windows 使用者照樣走那一節——它的備份步驟
@@ -588,7 +589,7 @@ if (Test-Path -LiteralPath $stale) { throw "安裝驗證失敗：FIX-PLAN.md 未
 > node tools/probe-gate-registration.js
 > ```
 >
-> 必須印「**判定：正常，不用修。**」且**退出碼 0**。任何其他結果都代表這一步沒做對。
+> 必須印 **`RESULT_CODE=OK_NORMAL`**（中文是「判定：正常，不用修。」）且**退出碼 0**。任何其他結果都代表這一步沒做對。
 >
 > ⚠️ **為什麼合併後一定要再跑一次**：probe 與步驟 3 的 `matcher-contract` **問的是不同問題**，
 > 兩者都跑才有完整覆蓋。

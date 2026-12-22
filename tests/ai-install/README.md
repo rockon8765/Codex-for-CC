@@ -20,6 +20,9 @@ bash tests/ai-install/run-posix.sh
 
 兩者都在**全部通過時 exit 0**，任何一案失敗即 exit 1。
 
+⚠️ **不要和會執行 `chcp` 的指令共用同一個主控台並行跑**（例如 `windows-ci.ps1`）。code page 中途被切換時，
+中文訊息會變亂碼，比對文字的斷言會假紅（2026-12-23 重現：`[M7]` 一條、`[M18]` 兩條）。主控台固定在 950 或 65001 都是全過。
+
 ⚠️ **`-Shell powershell`（5.1）先前跑不完，2026-08-12 才修好。**
 5.1 會把 native command 寫到 stderr 的輸出包成 `NativeCommandError` 的 ErrorRecord，
 撞上本檔開頭的 `$ErrorActionPreference = 'Stop'` 就讓**整個測試臺**當場中止（7.x 不會）。

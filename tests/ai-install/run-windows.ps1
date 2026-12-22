@@ -452,7 +452,7 @@ $anchor = '$srcRoot = (Resolve-Path -LiteralPath $src).Path'
 $mut = $B1c.Replace($anchor, 'Set-Content -LiteralPath "$live\SKILL.md" -Value "TAMPERED" -NoNewline' + "`n" + $anchor)
 Check '變異確實注入（否則本案等於沒測）' ($mut -ne $B1c) '注入失敗：錨點字串已改變'
 $r = Invoke-Block $mut $h
-Check '安裝驗證抓到竄改' ((-not $r.Ok) -and ($r.Out -match '安裝驗證失敗')) "未抓到：$($r.Out)"
+Check '安裝驗證抓到竄改' ((-not $r.Ok) -and ($r.Out -match '安裝驗證失敗')) "未抓到（Ok=$($r.Ok)；False 代表有中止，只是訊息比對不到）：$($r.Out)"
 
 "`n[M8] 1b 重跑"
 $h = New-FakeHome 'm8'; Add-ExistingInstall $h
