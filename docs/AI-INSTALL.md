@@ -187,7 +187,9 @@ node ".\windows\skills\超級模式\tests\matcher-contract.test.js" --repo # hoo
 #   （已含 canonical-alias.test.js：真 junction／8.3 別名下的 scope 比對）
 ```
 
-> ℹ️ **`run-windows-suite.ps1` 約需 8 到 11 分鐘**（含 codex-check 的 pwsh／5.1 兩條腿，各約 2.5 到 3 分鐘）。
+> ℹ️ **`run-windows-suite.ps1` 預設依序跑，約需 8 到 11 分鐘；加 `-Jobs 4` 並行跑約 3 分鐘**（2026-12-23 維護機實測 178 秒，
+> 限制在 4 個邏輯 CPU 時 202 秒）。最長的 codex-check 一列就要約 3 分鐘，所以再加大 `-Jobs` 不會更快。
+> 並行時各列一律以 code page 65001 起跑；要連本機原本的 code page 一起驗，就用預設值。
 > **一律用背景執行**，等看到 `SUITE_RESULT=OK`：前景 timeout 的上限 600000ms 可能不夠（步驟 3 的 `-Mode live` 同樣適用）。它用**顯式 manifest**
 > 逐支開新 process，並檢查每支的**成功 marker**——只看 exit code 會被「空輸出但 exit 0」騙過。
 > 它同時涵蓋 pwsh 7 與 WinPS 5.1 兩個 host。

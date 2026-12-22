@@ -31,7 +31,10 @@ param(
   #    SETTINGS_UNREADABLE → 依 AI-INSTALL 要 rollback）。2026-08-19 Codex 抓到。
   [ValidateSet('repo', 'live')][string]$Mode = 'repo',
   # 只跑名稱含此字串的項目（除錯用）。正式驗收不要帶。
-  [string]$Filter = ''
+  [string]$Filter = '',
+  # 同時跑幾列。1 ＝ 依序跑、各列共用 runner 的 console。大於 1 時每列各開隱藏 console，一律以 code page 65001
+  # 起跑；要驗本機原本的 code page（例如 950）請用 1。判定、逾時與輸出順序兩者相同。
+  [ValidateRange(1, 64)][int]$Jobs = 1
 )
 
 $ErrorActionPreference = 'Stop'
@@ -116,8 +119,126 @@ if ($MANIFEST.Count -ne $EXPECTED_ENTRIES) {
   $fail++
 }
 
+# ── 啟動、中止、收集 ───────────────────────────────────────────────────────────
+function Start-Row($row) {
+  $m = $row.M
+  $row.O = Join-Path ([System.IO.Path]::GetTempPath()) ("suite-" + [guid]::NewGuid().ToString('N').Substring(0, 8) + ".out")
+  $row.E = $row.O + ".err"
+  $row.Sw = [System.Diagnostics.Stopwatch]::StartNew()
+  # ⚠️ 這裡與 Receive-Row 都要有 catch：runner 頂層是 EAP=Stop，Start-Process／WaitForExit／
+  #    讀暫存檔任何一個丟例外都會在**印出總結之前**中止。那會紅（不是假綠），
+  #    但仍是「報告機制在報告之前死掉」——本批已經栽在這個模式上好幾次。
+  try {
+    # ⚠️ Start-Process 的 -ArgumentList **陣列**不保留 argv 邊界——它用空白串成單一
+    #    command line，所以含空白的路徑（`C:\Users\First Last\...`）會被拆開，
+    #    child 收到半截路徑 → 整個 suite 假紅。consult-credential.tests.ps1 §11 早就
+    #    記載過這個坑，我還是踩了（2026-08-19 Codex 抓到）。這裡自己逐一加引號。
+    $argString = ($row.Argv | ForEach-Object { '"' + ($_ -replace '"', '\"') + '"' }) -join ' '
+    # 逐支開**新 process**：共用 session 會讓某一支改動的 preference／環境變數污染下一支。
+    if ($Jobs -le 1) {
+      $row.Proc = Start-Process -FilePath $m.Exe -ArgumentList $argString -NoNewWindow -PassThru `
+        -RedirectStandardOutput $row.O -RedirectStandardError $row.E
+    }
+    else {
+      # 並行時各列要有自己的 console：codex-check 會切換 console 的 code page，共用的話會改到別列。
+      # 不帶 -NoNewWindow 就是新 console；新 console 從系統 OEM code page 起跑，所以先 chcp。
+      $exe = (Get-Command $m.Exe -CommandType Application | Select-Object -First 1).Source
+      $row.Proc = Start-Process -FilePath 'cmd.exe' -WindowStyle Hidden -PassThru `
+        -ArgumentList ('/d /s /c "chcp 65001 >NUL & "' + $exe + '" ' + $argString + ' <NUL"') `
+        -RedirectStandardOutput $row.O -RedirectStandardError $row.E
+    }
+    # ⚠️ 必須在 child 結束前先讀一次 .Handle（2026-10-14 實測）：Windows PowerShell 5.1（.NET Framework）
+    #    的 Start-Process -PassThru 不會保留 process handle，child 一結束 .ExitCode 就是 $null ——
+    #    以 5.1 當 runner host 時**每一列**都被判成「exit=」FAIL（marker 明明在），連未改動的 HEAD 也一樣；
+    #    pwsh 7 不受影響，所以先前的證據（全在 pwsh 下跑）從沒踩到。這裡只是快取 handle，不改任何判定。
+    $null = $row.Proc.Handle
+  }
+  catch { $row.Sw.Stop(); $row.Error = $_.Exception.Message }
+}
+
+function Receive-Row($row) {
+  $row.Sw.Stop()
+  try {
+    if (-not $row.TimedOut) {
+      $utf8 = New-Object System.Text.UTF8Encoding $false
+      if (Test-Path -LiteralPath $row.O) { $row.Out = [System.IO.File]::ReadAllText($row.O, $utf8) }
+      if (Test-Path -LiteralPath $row.E) { $row.Err = [System.IO.File]::ReadAllText($row.E, $utf8) }
+    }
+    Remove-Item -LiteralPath $row.O, $row.E -Force -ErrorAction SilentlyContinue
+  }
+  catch { $row.Error = $_.Exception.Message }
+}
+
+# 並行列中間隔著 cmd，只殺直接 child 會留下真正的測試行程。PID 是本 runner 啟動、handle 還握著的那個，
+# 不會被系統回收給別的行程。用 .NET 啟動 taskkill：5.1 沒有 Kill($true)。
+function Stop-RowTree($row) {
+  if (($null -eq $row.Proc) -or $row.Proc.HasExited) { return }
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = Join-Path $env:SystemRoot 'System32\taskkill.exe'
+  $psi.Arguments = '/T /F /PID ' + $row.Proc.Id
+  $psi.UseShellExecute = $false
+  $psi.CreateNoWindow = $true
+  try {
+    $null = [System.Diagnostics.Process]::Start($psi).WaitForExit(15000)
+    $null = $row.Proc.WaitForExit(5000)
+  }
+  catch {}
+}
+
+function Invoke-RowSerial($row) {
+  Start-Row $row
+  if ($row.Error) { return }
+  try {
+    if (-not $row.Proc.WaitForExit($row.M.TimeoutMs)) {
+      $row.TimedOut = $true
+      try { $row.Proc.Kill() } catch {}
+    }
+  }
+  catch { $row.Error = $_.Exception.Message; return }
+  Receive-Row $row
+}
+
+# 最長的兩列先跑，免得它們排到最後、只剩一條在跑。只影響啟動順序，輸出與判定仍依 manifest。
+$LAUNCH_FIRST = @('codex-check-7', 'codex-check-51')
+function Invoke-RowsParallel($all) {
+  $queue = New-Object System.Collections.Queue
+  foreach ($row in @($all | Where-Object { $LAUNCH_FIRST -contains $_.M.Name })) { $queue.Enqueue($row) }
+  foreach ($row in @($all | Where-Object { $LAUNCH_FIRST -notcontains $_.M.Name })) { $queue.Enqueue($row) }
+  $running = @()
+  try {
+    while (($queue.Count -gt 0) -or ($running.Count -gt 0)) {
+      while (($queue.Count -gt 0) -and ($running.Count -lt $Jobs)) {
+        $row = $queue.Dequeue()
+        Start-Row $row
+        if (-not $row.Error) { $running += $row }
+      }
+      Start-Sleep -Milliseconds 100
+      $still = @()
+      foreach ($row in $running) {
+        # ⚠️ 不能用 HasExited 輪詢：它只看退出碼，而退出碼在行程關掉輸出檔之前就設好了。2026-12-23 壓力測試
+        #    約 1% 的列因此讀檔時撞到「檔案使用中」。WaitForExit 等的是行程真的結束。
+        if (-not $row.Proc.WaitForExit(0)) {
+          if ($row.Sw.ElapsedMilliseconds -lt $row.M.TimeoutMs) { $still += $row; continue }
+          $row.TimedOut = $true
+          Stop-RowTree $row
+        }
+        Receive-Row $row
+      }
+      $running = $still
+    }
+  }
+  finally {
+    # Ctrl+C 只送到 runner 的 console，傳不到各列自己的 console：中途離開要自己收掉。
+    foreach ($row in $all) {
+      if (($null -ne $row.Proc) -and -not $row.Proc.HasExited) { Stop-RowTree $row; Receive-Row $row }
+    }
+  }
+}
+
+# ── 選列（依 manifest 順序）─────────────────────────────────────────────────────
 $skipped = @()
 $resolvedTargets = @()
+$rows = @()
 foreach ($m in $MANIFEST) {
   if ($Filter -and ($m.Name -notlike "*$Filter*")) { continue }
   # 沒宣告 Modes = 兩種 mode 都跑。宣告了就只在列出的 mode 跑。
@@ -126,10 +247,13 @@ foreach ($m in $MANIFEST) {
     $skipped += ("{0}（只在 -Mode {1} 跑）" -f $m.Name, ($entryModes -join '/'))
     continue
   }
+  # NotRun 有值＝這一列跑不起來，內容就是要印的 FAIL 行。
+  $row = @{ M = $m; Argv = @(); NotRun = ''; Proc = $null; Sw = $null; O = ''; E = ''; Out = ''; Err = ''; TimedOut = $false; Error = '' }
+  $rows += $row
   $target = Join-Path $here $m.Args[0]
   if (-not (Test-Path -LiteralPath $target)) {
-    Write-Output ("FAIL  " + $m.Name + " -- 找不到 " + $target)
-    $fail++; continue
+    $row.NotRun = "FAIL  " + $m.Name + " -- 找不到 " + $target
+    continue
   }
 
   $resolvedTargets += (Resolve-Path -LiteralPath $target).Path
@@ -140,53 +264,32 @@ foreach ($m in $MANIFEST) {
   if ($m.Args.Count -eq 1) {
     if ($m.Exe -in @('pwsh', 'powershell')) { $argv = @('-NoProfile', '-File', $target) } else { $argv = @($target) }
   }
+  $row.Argv = $argv
 
   # 受測 host 不存在時要講清楚是哪一支，不要變成看不懂的 FAIL。
   if (-not (Get-Command $m.Exe -ErrorAction SilentlyContinue)) {
-    Write-Output ("FAIL  " + $m.Name + " -- 找不到受測 host '" + $m.Exe +
-      "'。本 suite 需要 node、pwsh 與 powershell 三者皆可用。")
-    $fail++; continue
+    $row.NotRun = "FAIL  " + $m.Name + " -- 找不到受測 host '" + $m.Exe +
+      "'。本 suite 需要 node、pwsh 與 powershell 三者皆可用。"
   }
+}
 
-  $o = Join-Path ([System.IO.Path]::GetTempPath()) ("suite-" + [guid]::NewGuid().ToString('N').Substring(0, 8) + ".out")
-  $e = $o + ".err"
-  $sw = [System.Diagnostics.Stopwatch]::StartNew()
-  # ⚠️ 這一段外面要有 catch：runner 頂層是 EAP=Stop，Start-Process／WaitForExit／
-  #    讀暫存檔任何一個丟例外都會在**印出總結之前**中止。那會紅（不是假綠），
-  #    但仍是「報告機制在報告之前死掉」——本批已經栽在這個模式上好幾次。
-  try {
-  # ⚠️ Start-Process 的 -ArgumentList **陣列**不保留 argv 邊界——它用空白串成單一
-  #    command line，所以含空白的路徑（`C:\Users\First Last\...`）會被拆開，
-  #    child 收到半截路徑 → 整個 suite 假紅。consult-credential.tests.ps1 §11 早就
-  #    記載過這個坑，我還是踩了（2026-08-19 Codex 抓到）。這裡自己逐一加引號。
-  $argString = ($argv | ForEach-Object { '"' + ($_ -replace '"', '\"') + '"' }) -join ' '
-  # 逐支開**新 process**：共用 session 會讓某一支改動的 preference／環境變數污染下一支。
-  $pr = Start-Process -FilePath $m.Exe -ArgumentList $argString -NoNewWindow -PassThru `
-    -RedirectStandardOutput $o -RedirectStandardError $e
-  # ⚠️ 必須在 child 結束前先讀一次 .Handle（2026-10-14 實測）：Windows PowerShell 5.1（.NET Framework）
-  #    的 Start-Process -PassThru 不會保留 process handle，child 一結束 $pr.ExitCode 就是 $null ——
-  #    以 5.1 當 runner host 時**每一列**都被判成「exit=」FAIL（marker 明明在），連未改動的 HEAD 也一樣；
-  #    pwsh 7 不受影響，所以先前的證據（全在 pwsh 下跑）從沒踩到。這裡只是快取 handle，不改任何判定。
-  $null = $pr.Handle
-  $exited = $pr.WaitForExit($m.TimeoutMs)
-  $sw.Stop()
-  if (-not $exited) {
-    try { $pr.Kill() } catch {}
-    Write-Output ("FAIL  " + $m.Name + " -- TIMEOUT (" + $m.TimeoutMs + "ms)")
+# ── 執行與判定 ─────────────────────────────────────────────────────────────────
+$suiteSw = [System.Diagnostics.Stopwatch]::StartNew()
+if ($Jobs -gt 1) { Invoke-RowsParallel @($rows | Where-Object { -not $_.NotRun }) }
+foreach ($row in $rows) {
+  $m = $row.M
+  if ($row.NotRun) { Write-Output $row.NotRun; $fail++; continue }
+  if ($Jobs -le 1) { Invoke-RowSerial $row }
+  $sw = $row.Sw; $pr = $row.Proc; $out = $row.Out; $err = $row.Err
+  if ($row.TimedOut) {
+    Write-Output ("FAIL  " + $m.Name + " -- TIMEOUT (" + $m.TimeoutMs + "ms)" +
+      $(if (($Jobs -gt 1) -and -not $pr.HasExited) { "，而且中止失敗，行程還在：PID " + $pr.Id } else { "" }))
     $fail++
-    Remove-Item -LiteralPath $o, $e -Force -ErrorAction SilentlyContinue
     continue
   }
-  $out = ""
-  if (Test-Path -LiteralPath $o) { $out = [System.IO.File]::ReadAllText($o, (New-Object System.Text.UTF8Encoding $false)) }
-  $err = ""
-  if (Test-Path -LiteralPath $e) { $err = [System.IO.File]::ReadAllText($e, (New-Object System.Text.UTF8Encoding $false)) }
-  Remove-Item -LiteralPath $o, $e -Force -ErrorAction SilentlyContinue
-
-  }
-  catch {
+  if ($row.Error) {
     $fail++
-    Write-Output ("FAIL  " + $m.Name + " -- 啟動或收集輸出時丟出例外：" + $_.Exception.Message)
+    Write-Output ("FAIL  " + $m.Name + " -- 啟動或收集輸出時丟出例外：" + $row.Error)
     $results += ("{0,-22} {1,-6} {2,6}s  {3}" -f $m.Name, 'ERROR', [int]$sw.Elapsed.TotalSeconds, $m.Exe)
     continue
   }
@@ -245,6 +348,7 @@ if ($skipped.Count -gt 0) {
 Write-Output ""
 Write-Output ("runner-root = " + $here)
 Write-Output ("sut-digest  = " + $digest + "   （manifest 測試檔與 scripts\ 的 SHA-256 前 16 碼；不含 hooks\、lib\、gate-cases.json）")
+if ($Jobs -gt 1) { Write-Output ("jobs        = " + $Jobs + "   總耗時 = " + [int]$suiteSw.Elapsed.TotalSeconds + "s") }
 Write-Output ("run-windows-suite [mode=" + $Mode + "]: entries=" + $MANIFEST.Count +
   " ran=" + $results.Count + " skipped=" + $skipped.Count + " fail=" + $fail)
 

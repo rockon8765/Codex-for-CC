@@ -79,17 +79,20 @@ $realClaudeBefore = Test-Path -LiteralPath $realClaude
 $realLogBefore = Get-RealLogNames
 $fakeHome = Join-Path $tmp ("cschema_home_" + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Path $fakeHome -Force | Out-Null
+# 受測檔放在每次執行專屬的目錄：pwsh 與 5.1 兩條腿會並行跑（run-windows-suite.ps1 -Jobs），共用固定路徑會互刪。
+$caseDir = Join-Path $tmp ("cschema_case_" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+New-Item -ItemType Directory -Path $caseDir -Force | Out-Null
 $env:USERPROFILE = $fakeHome
 try {
   # 建「檔名含不安全字元、但內容是合法 JSON」的檔，逼流程走過 Test-Path/Resolve-Path 才撞守衛
-  $pct = Join-Path $tmp "t2b_pct_%x.json"; Set-Content -LiteralPath $pct -Value '{}' -Encoding utf8
-  $caret = Join-Path $tmp "t2b_caret_^x.json"; Set-Content -LiteralPath $caret -Value '{}' -Encoding utf8
-  $ampCmd = Join-Path $tmp "t2b_amp_&x.cmd"; Set-Content -LiteralPath $ampCmd -Value '@echo off' -Encoding ascii
-  $ampJson = Join-Path $tmp "t2b_amp_&x.json"; Set-Content -LiteralPath $ampJson -Value '{}' -Encoding utf8
-  $stubCmd = Join-Path $tmp "t2b_stub.cmd"; Set-Content -LiteralPath $stubCmd -Value '@exit /b 0' -Encoding ascii
-  $nodeCmd = Join-Path $tmp "t2b_node.cmd"
+  $pct = Join-Path $caseDir "t2b_pct_%x.json"; Set-Content -LiteralPath $pct -Value '{}' -Encoding utf8
+  $caret = Join-Path $caseDir "t2b_caret_^x.json"; Set-Content -LiteralPath $caret -Value '{}' -Encoding utf8
+  $ampCmd = Join-Path $caseDir "t2b_amp_&x.cmd"; Set-Content -LiteralPath $ampCmd -Value '@echo off' -Encoding ascii
+  $ampJson = Join-Path $caseDir "t2b_amp_&x.json"; Set-Content -LiteralPath $ampJson -Value '{}' -Encoding utf8
+  $stubCmd = Join-Path $caseDir "t2b_stub.cmd"; Set-Content -LiteralPath $stubCmd -Value '@exit /b 0' -Encoding ascii
+  $nodeCmd = Join-Path $caseDir "t2b_node.cmd"
   Set-Content -LiteralPath $nodeCmd -Value ('@"' + (Get-Command node -CommandType Application | Select-Object -First 1).Source + '" %*') -Encoding ascii
-  $bad = Join-Path $tmp "t2b_bad.json";    Set-Content -LiteralPath $bad -Value '{nope' -Encoding utf8
+  $bad = Join-Path $caseDir "t2b_bad.json";    Set-Content -LiteralPath $bad -Value '{nope' -Encoding utf8
 
   T "schema-not-found"  "SchemaFile not found"  @{ Dir=$dir; Prompt='t'; SchemaFile="C:\__t2b_no_such__.json" }
   T "schema-bad-json"   "is not valid JSON"     @{ Dir=$dir; Prompt='t'; SchemaFile=$bad }
@@ -167,9 +170,7 @@ $realLogNew = @(Get-RealLogNames | Where-Object { $realLogBefore -notcontains $_
 $claudeCreated = (-not $realClaudeBefore) -and (Test-Path -LiteralPath $realClaude)
 if (($realLogNew.Count -eq 0) -and (-not $claudeCreated)) { Write-Output "PASS  real-home-untouched"; $pass++ }
 else { Write-Output ("FAIL  real-home-untouched (真的 logdir 新增=" + ($realLogNew -join ',') + " 建出 .claude=" + $claudeCreated + ")"); $fail++ }
-Remove-Item -LiteralPath $fakeHome -Recurse -Force -ErrorAction SilentlyContinue
-
-Remove-Item -LiteralPath $pct, $caret, $ampCmd, $ampJson, $stubCmd, $nodeCmd, $bad -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath $fakeHome, $caseDir -Recurse -Force -ErrorAction SilentlyContinue
 Write-Output ""
 Write-Output ("CONSULT-SCHEMA {0}/{1}" -f $pass, ($pass + $fail))
 # else 分支不可省。實測三種呼叫方式的差別：
