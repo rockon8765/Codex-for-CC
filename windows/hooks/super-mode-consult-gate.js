@@ -62,7 +62,14 @@ const CONSUMING_BUILTIN = new Set(["Artifact"]);
 // 只有唯讀的諮詢/查版/開關腳本可無條件放行（否則死鎖）。codex-exec 是 workspace-write
 // 執行者，故意排除 → 派工也要先有憑證（落到 decide 的 default-deny）。錨定在指令開頭、
 // 路徑段不得含分隔字元/替換字元，杜絕 v1 的 /codex/i 誤放行（如 git commit -m "codex"）。
-const CODEX_SAFE_RE = /^\s*(&\s*)?["']?[^;&|<>"'`]*(codex-(consult|check)|super-mode)\.ps1/i;
+const CODEX_SAFE_RE = /^\s*(&\s*)?["']?[^;&|<>"'`\r\n]*(codex-(consult|check)|super-mode)\.ps1/i;
+
+// 開頭就是直接呼叫上面那幾支腳本。CODEX_SAFE_RE 的路徑段收得下 `chmod +x …`、`git commit -m x …` 這類前綴
+// （backlog GATE-SAFE-PREFIX），所以「可以接收尾」與「拒絕訊息說不必諮詢」要另外用這條認。
+const CODEX_CALL_RE = /^\s*(?:&\s*)?(?:"[^"`(\r\n]*|'[^'(\r\n]*|[^\s"'`;&|<>()]*)(?:codex-(?:consult|check)|super-mode)\.ps1["']?(?=[\s;|]|$)/i;
+// 直接呼叫後面可以接的收尾：把輸出整段收下再印，或印退出碼。封閉清單，不套唯讀白名單：
+// `| Select-Object -First N` 會在鑄證前截斷腳本，`| ForEach-Object {…}` 能跑任意指令。
+const CODEX_SAFE_TAIL_RE = /(?:\|\s*(?:Out-String(?:\s+-Width\s+\d+)?|Out-Host|(?:Select-Object|select)\s+-Last\s+\d+|tail\s+(?:-n\s*)?-?\d+)|[;\r\n]\s*(?:(?:echo|Write-Output|Write-Host)\s+)?(?:"[\w .:=-]*\$(?:LASTEXITCODE|\?)"|\$(?:LASTEXITCODE|\?)))\s*$/i;
 
 // 破壞性/不可逆指令（兩種 shell 混列）。default-deny 才是主網；這份清單的用途是
 // (1) 判斷「收尾動作」要不要消耗憑證 (2) 檢查 codex 腳本呼叫的參數尾巴沒夾帶壞事。
@@ -120,8 +127,8 @@ const READONLY_SEG = [
   /^\S*python3?(\.exe)?\s+-m\s+pytest\b/i,
   /^\S*pytest(\.exe)?\b/i,
   /^(select|sls|gc|gci|gcm|gm)\b/i,
-  /^\$\w+\s*=\s*(Get-\w+|Select-\w+|Measure-\w+|Test-Path|Test-Connection|Resolve-Path|Compare-Object|ConvertFrom-\w+|Import-Csv|Split-Path|Join-Path)\b/i,
-  /^(Get-\w+|Select-Object|Select-String|Select-Xml|Measure-\w+|Test-Path|Test-Connection|Resolve-Path|Compare-Object|Format-\w+|Out-String|Out-Host|Write-Output|Write-Host|Write-Verbose|ForEach-Object|Where-Object|Sort-Object|Group-Object|ConvertFrom-\w+|ConvertTo-Json|Split-Path|Join-Path|Start-Sleep|Set-Location)\b/i,
+  /^\$\w+\s*=\s*(Get-\w+|Select-\w+|Measure-Object|Test-Path|Test-Connection|Resolve-Path|Compare-Object|ConvertFrom-\w+|Import-Csv|Split-Path|Join-Path)\b/i,
+  /^(Get-\w+|Select-Object|Select-String|Select-Xml|Measure-Object|Test-Path|Test-Connection|Resolve-Path|Compare-Object|Format-(?:Table|List|Wide|Custom|Hex)|Out-String|Out-Host|Write-Output|Write-Host|Write-Verbose|ForEach-Object|Where-Object|Sort-Object|Group-Object|ConvertFrom-\w+|ConvertTo-Json|Split-Path|Join-Path|Start-Sleep|Set-Location)\b/i,
 ];
 
 // MCP 工具名關鍵字：寫入/外發 → gate；唯讀 → 放行（唯讀優先）
@@ -208,6 +215,7 @@ function decide(input, testOpts) {
   let category = "";
   let mcpAuth = null;
   let actionPath = ""; // 本動作綁定的路徑(檔案 file_path / shell cwd)，供憑證範圍比對
+  let scriptTailBlocked = false; // 諮詢/查版/開關腳本本身可放行，被擋的是後面接的東西：拒絕訊息不能再叫人去諮詢
   let altActionPath = ""; // scope 外 session 的指令提到 scope 路徑時：scope 的憑證也算數(免得為 cwd 另鑄憑證、覆寫 scope 的)
 
   if (MUTATING_FILE_TOOLS.includes(tool)) {
@@ -292,10 +300,13 @@ function decide(input, testOpts) {
     // 唯讀諮詢/查版/開關腳本：錨定開頭 + 參數尾巴無串接/替換/破壞性字樣才放行
     const m = cmd.match(CODEX_SAFE_RE);
     if (m) {
-      const rest = cmd.slice(cmd.indexOf(m[0]) + m[0].length);
-      if (!/[;&|<>`]/.test(rest) && !/\$\(/.test(rest) && !DESTRUCTIVE.some((re) => re.test(rest))) {
+      const call = cmd.match(CODEX_CALL_RE);
+      // 直接呼叫時從 CODEX_CALL_RE 的結尾切：它吃掉腳本路徑自己的結尾引號，後面的引號才配得成對；也不會貪婪跳到最後一個腳本名
+      const rest = foldLineContinuations(cmd.slice(call ? call[0].length : cmd.indexOf(m[0]) + m[0].length), tool);
+      if (isPlainArgs(call ? stripSafeTail(rest, tool) : rest) && !DESTRUCTIVE.some((re) => re.test(rest))) {
         return { allow: true };
       }
+      scriptTailBlocked = !!call;
     }
 
     if (DESTRUCTIVE.some((re) => re.test(cmd))) {
@@ -366,6 +377,18 @@ function decide(input, testOpts) {
 
   if (!gated) return { allow: true };
 
+  const scriptTailDenial = scriptTailBlocked && {
+    allow: false,
+    reason:
+      "[超級模式] 此動作(" + category + ": " + tool + ")被擋的是腳本後面接的東西，不是諮詢／查版／開關腳本本身——不必為此先諮詢。" +
+      "把這支腳本單獨成一條指令重跑：前後都不要接別的指令，也不要帶 ; & | < >、反引號或括號。" +
+      "工具本來就會回報退出碼與 stderr；可以接 2>&1、| Out-String、| Select-Object -Last N、; \"EXIT=$LASTEXITCODE\"。" +
+      "簡報一律寫進檔案用 -PromptFile 傳，不要用 -Prompt；參數或檔名含 git push、tee、Remove-Item 這類指令字樣也會被擋，換個檔名即可。" +
+      "若是 -Dir／-PromptFile 的路徑本身含這些字元，做法見 orchestration.md §3.5 的復原表。" +
+      VERDICT_HINT +
+      "若你是子代理(subagent / Workflow agent)：禁止自行諮詢或派工，回報 orchestrator 後停手。",
+  };
+
   if (fs.existsSync(token) && Date.now() - fs.statSync(token).mtimeMs < WINDOW_MS) {
     // 憑證決策範圍：諮詢時綁定的 repo。舊格式(純時間戳)→ credRepo 空 → 只驗時間(相容)。
     // 拿不到動作路徑(MCP/外發工具)→ 無從綁定 → 只驗時間。
@@ -401,6 +424,7 @@ function decide(input, testOpts) {
       }
     }
     if (credRepo && actionPath && !isUnder(actionPath, credRepo) && !(altActionPath && isUnder(altActionPath, credRepo))) {
+      if (scriptTailDenial) return scriptTailDenial;
       return {
         allow: false,
         reason:
@@ -414,6 +438,8 @@ function decide(input, testOpts) {
     if (consuming) demoteToken(token); // 收尾動作 → 憑證只剩 3 分鐘餘裕
     return { allow: true };
   }
+
+  if (scriptTailDenial) return scriptTailDenial;
 
   return {
     allow: false,
@@ -837,6 +863,7 @@ function isReadOnlyCommand(cmd, tool) {
   // 先剝掉無害的重導向，再檢查殘留的 > (寫檔) 就不算唯讀
   const c = stripHarmlessRedirects(cmd, tool);
   if (/>/.test(c)) return false;
+  if (tool === "PowerShell" && hasUnsafeScriptBlock(c)) return false;
   return commandSegments(c).every((t) => !t || READONLY_SEG.some((re) => re.test(t)));
   // ⚠ 注意：isReadOnlyCommand("") === true（空字串沒有任何 segment 可否決）。
   //   任何「可能沒有 command 欄位」的工具都不可以直接把空字串餵進來判定，否則等於 fail-open。
@@ -870,6 +897,43 @@ function stripHarmlessRedirects(cmd, tool) {
 // 2>&1 的 & 才不會被當分隔。唯讀判定與 runner 判定都走這兩步，「哪裡是指令開頭」才不會各有一套。
 function commandSegments(c) {
   return c.replace(/&&|\|\|/g, ";").split(/[;|&\r\n]+/).map((s) => s.trim().replace(/^[&('"\s]+/, ""));
+}
+
+// 接回續行。看工具：PowerShell 是反引號加換行，bash 是反斜線加 LF（接 CRLF 不算）。前面要有空白，才不會把兩個反斜線或
+// 結尾是反斜線的路徑當成續行；有 # 就不接，註解行尾的續行字元沒有作用。
+function foldLineContinuations(s, tool) {
+  return s.includes("#") ? s : s.replace(tool === "PowerShell" ? /[ \t]`\r?\n/g : /[ \t]\\\n/g, " ");
+}
+
+// 直接呼叫諮詢/查版/開關腳本時，拿掉無害的重導向與收尾
+function stripSafeTail(rest, tool) {
+  if (rest.length > 4000) return rest; // 收尾的比對遇到大量連續換行是平方成本；太長就不接受收尾
+  let s = stripHarmlessRedirects(rest, tool).trimEnd();
+  for (let next = s.replace(CODEX_SAFE_TAIL_RE, ""); next !== s; next = s.replace(CODEX_SAFE_TAIL_RE, "")) s = next.trimEnd();
+  return s;
+}
+
+// 只有參數、沒夾帶別的指令：換行也是分隔字元；引號外的括號在 PowerShell 會先執行裡面的指令
+function isPlainArgs(rest) {
+  const s = rest.trimEnd();
+  return !/[;&|<>`\r\n]|\$\(/.test(s) && !s.replace(/'[^']*'|"[^"]*"/g, "").includes("(");
+}
+
+// PowerShell 腳本區塊：`{` 後面也是指令開頭，但 commandSegments 只切 ; | & 換行，ForEach-Object { rm $_ } 會整段算唯讀。
+// 區塊開頭是裸指令名或路徑時要比同一份白名單；$_、引號、( 、[ 開頭是運算式，不比。引號內容先拿掉，避免誤認字串裡的 {。
+// 啟發式：if (…) 條件、-MemberName、賦值與巢狀運算式裡藏的指令不查。
+const PS_BLOCK_KEYWORD = /^(if|elseif|else|foreach|for|while|do|switch|try|catch|finally|begin|process|end|param|return|break|continue|throw|exit|trap)\b/i;
+const PS_SIDE_EFFECT_CALL = /(?:\.|::)(?:Delete|Kill|MoveTo|CopyTo|WriteAll\w+|AppendAll\w+|CreateDirectory|Start|Stop)\s*\(/i;
+function hasUnsafeScriptBlock(c) {
+  const bare = c.replace(/'[^']*'|"[^"]*"/g, '""');
+  if (!bare.includes("{")) return false;
+  if (PS_SIDE_EFFECT_CALL.test(bare)) return true;
+  for (const m of bare.matchAll(/(?<![@$])\{\s*([^;|&\r\n{}]*)/g)) {
+    const head = m[1].trim();
+    if (!/^(?:[A-Za-z_~\\/]|\.[\s\\/])/.test(head) || PS_BLOCK_KEYWORD.test(head)) continue;
+    if (!READONLY_SEG.some((re) => re.test(head))) return true;
+  }
+  return false;
 }
 
 // 唯讀 runner(pytest/npm/node…)若指向暫存或 ~/.claude 路徑，仍要憑證：堵「先把 conftest.py /

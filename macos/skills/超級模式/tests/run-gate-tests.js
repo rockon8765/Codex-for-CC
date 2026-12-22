@@ -102,13 +102,14 @@ for (const tc of cases) {
     }
 
     // 憑證消耗檢查：收尾/發佈動作放行後 demoteToken() 會把 token mtime 推到「只剩 GRACE_MS(3 分鐘)」，
-    // 即 age ≈ 17 分鐘。用 15 分鐘當門檻分辨「有無被消耗」。
+    // 即 age ≈ 17 分鐘。用 15 分鐘當門檻分辨「有無被消耗」；上限 20 分鐘抓「降過頭、餘裕沒了」。
+    // expectTokenMinAgeMs：降級不得反過來延長快過期的憑證。
     if (tc.expectTokenDemoted !== undefined && got === tc.expect) {
       const tokenPath = path.join(fakeBaseDir, ".super-mode-consult-ok");
       let ageMs = null;
       try { ageMs = Date.now() - fs.statSync(tokenPath).mtimeMs; } catch (e) {}
-      const demoted = ageMs !== null && ageMs > 15 * 60 * 1000;
-      if (demoted !== Boolean(tc.expectTokenDemoted)) {
+      const demoted = ageMs !== null && ageMs > 15 * 60 * 1000 && ageMs < 19.9 * 60 * 1000;
+      if (demoted !== Boolean(tc.expectTokenDemoted) || (tc.expectTokenMinAgeMs !== undefined && !(ageMs >= tc.expectTokenMinAgeMs))) {
         failures.push({
           name: tc.name,
           expect: "tokenDemoted=" + Boolean(tc.expectTokenDemoted),
