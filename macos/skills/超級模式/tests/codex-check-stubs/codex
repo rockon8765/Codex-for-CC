@@ -20,6 +20,8 @@ case "$1" in
     if [ -n "${CODEX_STUB_LIST_HANG:-}" ]; then printf 'half@m1    enabled\n'; sleep "$CODEX_STUB_LIST_HANG"; exit 0; fi
     if [ -n "${CODEX_STUB_LIST_BOILERPLATE:-}" ]; then echo "No marketplace plugins found."; exit 0; fi
     if [ -n "${CODEX_STUB_PLUGINS_GARBAGE:-}" ]; then echo "weird new plugin format v2"; exit 0; fi
+    # CODEX_STUB_REMOTE_FAIL=1：遠端目錄抓不到；真 codex 仍 exit 0，stdout 只剩本機外掛（2026-12-23 Windows 斷網實測）
+    [ -n "${CODEX_STUB_REMOTE_FAIL:-}" ] && echo "Warning: failed to list remote marketplace plugins: boom" >&2
     [ -n "${CODEX_STUB_PLUGINS:-}" ] || exit 0
     printf '%s\n' "$CODEX_STUB_PLUGINS" | tr ',' '\n' | while IFS= read -r p; do
       printf '%s    enabled\n' "$p"

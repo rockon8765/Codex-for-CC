@@ -254,8 +254,9 @@ tokens used
 21,082"
 chkm "4w 附上最後一條 ERROR 原文"          "$ERR" "codex 最後的錯誤行（原文）：$capacity" 1
 chk  "4x 退出碼不變、不附雜訊"              "$RC $(grep -cE 'Reconnecting|tokens used|21,082|CONSULT_UNAVAILABLE_QUOTA' <<< "$ERR")" "1 0"
-# codex 讀 stdin 時第一行固定是 Reading prompt…；橫幅前就失敗時，要跳過它才附得到真正原因。
+# codex 讀 stdin 時第一行固定是 Reading prompt…與棄用警告（0.180.0 實測）；橫幅前就失敗時，要跳過它們才附得到真正原因。
 run 1 "" "Reading prompt from stdin...
+Warning: -c/--config for memories.use_memories is deprecated. Use --read-memories or --no-read-memories.
 codex-consult.sh: line 1: codex: command not found
 second line"
 chkm "4y codex 沒啟動時附 stderr 第一行"    "$ERR" "第一行（原文）：codex-consult.sh: line 1: codex: command not found" 1

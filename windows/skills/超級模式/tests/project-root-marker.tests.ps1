@@ -253,7 +253,8 @@ function Read-Trim([string]$path) {
 function Get-ExpectedArgv([string]$Mode, [string]$Dir, [bool]$WithMarker) {
   $head = if ($Mode -eq 'exec') { @('exec', '--sandbox', 'workspace-write', '--skip-git-repo-check') }
           else { @('exec', '--sandbox', 'read-only', '--ephemeral', '--skip-git-repo-check') }
-  $mid = @('-c', 'memories.use_memories=false', '-c', 'memories.generate_memories=false')
+  # 固定人工審核（2026-12-23）：派工少了它，Codex 0.180.0 起可能自動核准 worker 在沙箱外執行。
+  $mid = @('-c', 'approvals_reviewer=user', '-c', 'memories.use_memories=false', '-c', 'memories.generate_memories=false')
   if ($WithMarker) { $mid += @('-c', $MARKERS) }
   $tail = if ($Mode -eq 'exec') { @('-C', $Dir, '--output-last-message', '<OUTFILE>') } else { @('-C', $Dir) }
   return @($head + $mid + $tail)

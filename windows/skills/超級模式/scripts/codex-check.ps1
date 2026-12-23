@@ -89,29 +89,40 @@ $useLastmsg = ($helpOk -and ($helpOut -match '--output-last-message'))
 # features 例外：只要解析到表（含全 false）即 OK，Items=enabled=true 清單 → true→false 翻轉呈現為真漂移。
 # codex <plugin|mcp|features> list 的共用呼叫：有時限，逾時就中止整棵行程樹、丟棄輸出、當查詢失敗。
 # 為什麼要時限（2026-12-22）：plugin list 會向遠端抓外掛清單，連線一直不回時原本會無限等，畫面上也沒有任何輸出。
-# stderr 丟棄下沉 cmd 層（2>NUL）：同 help 的 PS 5.1 EAP=Stop stderr 地雷（見上）。
-# CODEX_CHECK_LIST_TIMEOUT_SEC 是測試接縫；不是 1–9999 的整數就用預設值。
-$listTimeoutSec = if ("$env:CODEX_CHECK_LIST_TIMEOUT_SEC" -match '^[1-9][0-9]{0,3}$') { [int]$env:CODEX_CHECK_LIST_TIMEOUT_SEC } else { 60 }
-function Invoke-CodexList([string]$sub) {
+# 外掛段另給 240 秒：遠端目錄沒有快取時要抓完整份（約 2.4 萬筆，2026-12-23 實測約 120 秒、前一天約 3 分鐘），抓完才寫快取
+# （3 小時有效），太早中止等於每次都白抓。
+# CODEX_CHECK_LIST_TIMEOUT_SEC 是測試接縫，兩個時限一起換；不是 1–9999 的整數就用預設值。
+$listTimeoutSec = 60; $pluginTimeoutSec = 240
+if ("$env:CODEX_CHECK_LIST_TIMEOUT_SEC" -match '^[1-9][0-9]{0,3}$') { $listTimeoutSec = $pluginTimeoutSec = [int]$env:CODEX_CHECK_LIST_TIMEOUT_SEC }
+function Invoke-CodexList([string]$sub, [int]$timeoutSec) {
   $r = @{ Lines = @(); Rc = -1; Note = '' }
   $pr = $null
   try {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = Join-Path ([Environment]::SystemDirectory) 'cmd.exe'
-    $psi.Arguments = '/d /s /c ""{0}" {1} list < NUL 2>NUL"' -f $codexCmd, $sub
+    $psi.Arguments = '/d /s /c ""{0}" {1} list < NUL"' -f $codexCmd, $sub
     # Process.Start 預設用行程的 cwd，不是 $PWD；codex 會依 cwd 讀專案設定。
     $psi.WorkingDirectory = $ExecutionContext.SessionState.Path.CurrentFileSystemLocation.ProviderPath
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
-    $psi.StandardOutputEncoding = New-Object System.Text.UTF8Encoding $false
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = $psi.StandardErrorEncoding = New-Object System.Text.UTF8Encoding $false
     $pr = [System.Diagnostics.Process]::Start($psi)
-    $read = $pr.StandardOutput.ReadToEndAsync()
-    if ($read.Wait($listTimeoutSec * 1000) -and $pr.WaitForExit(5000)) {
-      $r.Lines = @($read.Result -split "`r?`n")
-      $r.Rc = $pr.ExitCode
+    # 兩條都要非同步讀：只讀一條時，另一條的緩衝區滿了子行程會卡住。
+    [System.Threading.Tasks.Task[]]$reads = $pr.StandardOutput.ReadToEndAsync(), $pr.StandardError.ReadToEndAsync()
+    if ([System.Threading.Tasks.Task]::WaitAll($reads, $timeoutSec * 1000) -and $pr.WaitForExit(5000)) {
+      # 遠端目錄抓不到時 codex 仍 exit 0，只在 stderr 印這句，stdout 剩本機外掛。當成正常會把其餘外掛報成
+      # 被移除，-UpdateBaseline 也會收下殘缺清單。其他 stderr 是雜訊，照舊忽略。
+      if ($reads[1].Result -match 'failed to list remote marketplace plugins') {
+        $r.Note = '：遠端外掛清單抓取失敗，只剩本機外掛，結果不採信；多半是連線問題，稍後重跑'
+      }
+      else {
+        $r.Lines = @($reads[0].Result -split "`r?`n")
+        $r.Rc = $pr.ExitCode
+      }
     }
     else {
-      $r.Note = "：超過 $listTimeoutSec 秒沒有回應，已中止；多半是連線問題，稍後重跑"
+      $r.Note = "：超過 $timeoutSec 秒沒有回應，已中止；多半是連線問題，稍後重跑"
       # cmd → node → codex 三層，只殺 cmd 會留下還在連線的 codex；5.1 沒有 Kill(true)。
       $null = & cmd.exe /d /c ('taskkill /T /F /PID {0} >NUL 2>NUL' -f $pr.Id)
     }
@@ -126,7 +137,7 @@ function Get-CapabilitySnapshot {
 
   $p = @{ Items = @(); Status = 'FAILED'; Note = '' }
   try {
-    $q = Invoke-CodexList 'plugin'; $lines = $q.Lines; $rc = $q.Rc; $p.Note = $q.Note
+    $q = Invoke-CodexList 'plugin' $pluginTimeoutSec; $lines = $q.Lines; $rc = $q.Rc; $p.Note = $q.Note
     if ($rc -eq 0) {
       # rawN 排除已知 boilerplate（零外掛訊息 'No ...'、Marketplace 前導/路徑行、表頭）：
       # 乾淨機器零外掛屬 EMPTY 而非 UNPARSEABLE，否則新機永遠建不了 baseline（2026-07-16 真 codex 實測）。
@@ -145,7 +156,7 @@ function Get-CapabilitySnapshot {
 
   $m = @{ Items = @(); Status = 'FAILED'; Note = '' }
   try {
-    $q = Invoke-CodexList 'mcp'; $lines = $q.Lines; $rc = $q.Rc; $m.Note = $q.Note
+    $q = Invoke-CodexList 'mcp' $listTimeoutSec; $lines = $q.Lines; $rc = $q.Rc; $m.Note = $q.Note
     if ($rc -eq 0) {
       # 'No MCP servers configured...' 屬零項 boilerplate → 排除於解析與 rawN（乾淨機器走 EMPTY）
       $rawN = @($lines | Where-Object { -not ([string]::IsNullOrWhiteSpace($_) -or $_ -match '^\s*Name\s' -or $_ -match '^\s*No\b') }).Count
@@ -171,7 +182,7 @@ function Get-CapabilitySnapshot {
 
   $f = @{ Items = @(); Status = 'FAILED'; Flags = @{}; Note = '' }
   try {
-    $q = Invoke-CodexList 'features'; $lines = $q.Lines; $rc = $q.Rc; $f.Note = $q.Note
+    $q = Invoke-CodexList 'features' $listTimeoutSec; $lines = $q.Lines; $rc = $q.Rc; $f.Note = $q.Note
     if ($rc -eq 0) {
       $rawN = @($lines | Where-Object { -not ([string]::IsNullOrWhiteSpace($_) -or $_ -match '^\s*No\b') }).Count
       foreach ($ln in $lines) {
@@ -388,8 +399,8 @@ function Invoke-BaselineCheck {
   Write-Output ""
 }
 
-# 能力面盤點＋baseline 比對無模型推理、成本低 → 放在 24h 快取檢查之前，每次呼叫都跑（貴的 smoke test 仍走快取）。
-Write-Output "codex-check: 盤點能力面中（外掛清單要連線查詢，每段最長等 $listTimeoutSec 秒）"
+# 能力面盤點＋baseline 比對不花模型額度 → 放在 24h 快取檢查之前，每次呼叫都跑（貴的 smoke test 仍走快取）。
+Write-Output "codex-check: 盤點能力面中（外掛清單要連線抓完整目錄，沒有快取時約 2 到 3 分鐘、最長等 $pluginTimeoutSec 秒；其他段最長 $listTimeoutSec 秒）"
 $capSnap = Get-CapabilitySnapshot
 Show-CapabilitySurface $capSnap
 Invoke-BaselineCheck $capSnap

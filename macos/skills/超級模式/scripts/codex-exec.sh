@@ -113,7 +113,7 @@ transcript_note() {
 }
 # 一般失敗時附上 codex 自己的錯誤行原文，不下原因判斷。取 stderr 尾 40 行裡**最後一條**行首 ERROR：前面常有
 # 多行 `ERROR: Reconnecting… n/5`；分大小寫，才不會抓到 worker 跑 git／編譯器印的 `error: …`。沒有 ERROR 行時，只有沒看到啟動橫幅（例如 PATH 上找不到 codex）才退回
-# stderr 第一行；啟動過的話尾端多半是推理軌跡，附上去只會誤導。codex-consult.sh 與 codex-exec.sh 各一份，要一起改。
+# stderr 第一行（略過 warning: 行：棄用警告印在真正的錯誤之前）；啟動過的話尾端多半是推理軌跡，附上去只會誤導。codex-consult.sh 與 codex-exec.sh 各一份，要一起改。
 # ⚠️ pipefail 之下不接 `| head`：head 提早關管線會讓上游收 SIGPIPE。`| tail -n 1` 會讀完輸入，`grep -m 1` 直接讀 here-string。
 codex_error_note() {  # codex_error_note <stderr 全文>
   _label="codex 最後的錯誤行（原文）"
@@ -121,7 +121,7 @@ codex_error_note() {  # codex_error_note <stderr 全文>
   _line="$(grep -E '^[[:space:]]*ERROR([^0-9A-Za-z]|$)' <<< "$_tail" | tail -n 1 || true)"
   if [ -z "$_line" ] && ! grep -q '^OpenAI Codex v' <<< "$1"; then
     _label="stderr 沒有 codex 啟動橫幅，第一行（原文）"
-    _line="$(grep -m 1 -vE '^[[:space:]]*(Reading prompt from stdin.*|tokens used|[0-9,.[:space:]]*)$' <<< "$1" || true)"
+    _line="$(grep -m 1 -vE '^[[:space:]]*(Reading prompt from stdin.*|[Ww][Aa][Rr][Nn][Ii][Nn][Gg]:.*|tokens used|[0-9,.[:space:]]*)$' <<< "$1" || true)"
   fi
   _line="$(printf '%s' "$_line" | LC_ALL=C tr '\000-\037\177' ' ' || true)"
   [ -n "$_line" ] || return 0
@@ -155,10 +155,13 @@ fi
 # 注意 bash 3.2：set -u 下空陣列要用 ${arr[@]+"${arr[@]}"} 展開。
 # memories 隔離(2026-07-10)：派工關掉 memories 讀寫 → (a)可重現：worker 只依本簡報行事、不受過往
 # 記憶漂移影響；(b)斷閉環：不把本專案實作細節寫進全域 memories(否則下次同專案 consult 讀到→反方獨立性被污染)。
+# 審核者固定 user（2026-12-23）：Codex 0.180.0 起 workspace-write 沒指定審核者時預設自動審查，可能核准 worker 在
+# 沙箱外執行（Windows 實測檔案寫到 -Dir 之外）。headless 沒有人可按，固定 user ＝ 這類請求立即被拒，與 0.179.0 以前相同。
+# 用 -c 不用 --approvals-reviewer：舊版 CLI 不認得新旗標會直接失敗；-c 新舊都行，只多印一行棄用警告。
 set +e
 if [ "$quiet" = "1" ]; then
   codex exec --sandbox workspace-write --disable remote_plugin --skip-git-repo-check \
-    -c memories.use_memories=false -c memories.generate_memories=false \
+    -c approvals_reviewer=user -c memories.use_memories=false -c memories.generate_memories=false \
     ${root_args[@]+"${root_args[@]}"} -C "$dir" \
     ${schema_args[@]+"${schema_args[@]}"} --output-last-message "$last_run" \
     < "$brief_tmp" 2> "$err_tmp" | tee -a "$log" > /dev/null
@@ -172,7 +175,7 @@ if [ "$quiet" = "1" ]; then
   if [ "$log_tee_rc" -ne 0 ]; then transcript_error="逐字稿寫入失敗 (tee rc=$log_tee_rc)"; fi
 else
   codex exec --sandbox workspace-write --disable remote_plugin --skip-git-repo-check \
-    -c memories.use_memories=false -c memories.generate_memories=false \
+    -c approvals_reviewer=user -c memories.use_memories=false -c memories.generate_memories=false \
     ${root_args[@]+"${root_args[@]}"} -C "$dir" \
     ${schema_args[@]+"${schema_args[@]}"} --output-last-message "$last_run" \
     < "$brief_tmp" 2> "$err_tmp" | tee -a "$log"

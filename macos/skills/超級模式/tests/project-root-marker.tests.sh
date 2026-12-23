@@ -106,11 +106,11 @@ count_line() { grep -cFx -- "$1" "$root/argv" || true; }
 run() { # run exec|consult <dir> [cwd]
   : > "$root/argv"
   case "$1" in
-    exec)    set -- "$EXEC_SUT"    "$2" "${3:-$root}" -q ;;
+    exec)    set -- "$EXEC_SUT"    "$2" "${3:-$root}" "${EXEC_FLAG--q}" ;;   # EXEC_FLAG= ⇒ 非 quiet 分支
     consult) set -- "$CONSULT_SUT" "$2" "${3:-$root}" -n ;;
   esac
   ( cd "$3" && FAKE_ARGV="$root/argv" HOME="$root/home" PATH="$root/stub:$PATH" \
-      "$SUT_BASH" "$1" -d "$2" -f "$root/brief.md" "$4" ) > "$root/o.txt" 2> "$root/e.txt"
+      "$SUT_BASH" "$1" -d "$2" -f "$root/brief.md" ${4:+"$4"} ) > "$root/o.txt" 2> "$root/e.txt"
   RC=$?
   OUT="$(cat "$root/o.txt")"; ERR="$(cat "$root/e.txt")"
 }
@@ -164,7 +164,16 @@ for mode in exec consult; do
   chkm "${mode} F4 摘要指示根 unknown"      "$OUT" "instructions root: unknown ;" 1
 done
 
-EXPECTED_CHECKS=50   # 只證明「沒少跑案」，不證明案子有牙齒
+# Codex 0.180.0 起，workspace-write 沒指定審核者會自動核准 worker 在沙箱外執行。兩條分支各組一次指令，都要驗。
+echo "§G 固定人工審核"
+run exec "$root/plain/sub"
+chk "G1 quiet 分支帶 approvals_reviewer=user"    "$(pair_count -c approvals_reviewer=user)" "1"
+EXEC_FLAG="" run exec "$root/plain/sub"
+chk "G2 非 quiet 分支帶 approvals_reviewer=user" "$(pair_count -c approvals_reviewer=user)" "1"
+run consult "$root/plain/sub"
+chk "G3 諮詢帶 approvals_reviewer=user"          "$(pair_count -c approvals_reviewer=user)" "1"
+
+EXPECTED_CHECKS=53   # 只證明「沒少跑案」，不證明案子有牙齒
 total=$((pass+fail))
 if [ "$total" -ne "$EXPECTED_CHECKS" ]; then
   fail=$((fail+1)); failed="$failed

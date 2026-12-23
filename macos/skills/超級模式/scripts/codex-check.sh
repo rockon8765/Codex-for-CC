@@ -34,8 +34,9 @@ baseline_file="$HOME/.claude/.codex-check-baseline"
 cache_tmp=""
 baseline_tmp=""
 lastmsg_file=""
+list_err=""
 smoke_diag=""   # smoke 失敗時的診斷；等失敗狀態都完成後才印（見檔尾）
-trap 'rm -f "$cache_tmp" "$baseline_tmp" "$lastmsg_file"' EXIT
+trap 'rm -f "$cache_tmp" "$baseline_tmp" "$lastmsg_file" "$list_err"' EXIT
 # --update-baseline 通過盤點檢查後先掛起，等 smoke 通過（或快取命中=近期 smoke OK）才真正落檔。
 baseline_pending="0"
 # consult/exec 腳本實際依賴的 exec 旗標（升級後若從 help 消失＝相容性斷裂訊號，要大聲講）。
@@ -90,13 +91,19 @@ fi
 # 為什麼要時限（2026-12-22）：plugin list 會向遠端抓外掛清單，連線一直不回時原本會無限等，畫面上也沒有任何輸出。
 # 不能沿用 npm 那段的 `alarm; exec`：codex 是 node 再叫起原生執行檔，SIGALRM 只殺 node，留下的子行程握著管線，
 # $(…) 照樣等到它結束。所以放進自己的行程群組，逾時或被中斷都整組殺掉。
-# CODEX_CHECK_LIST_TIMEOUT_SEC 是測試接縫；不是 1–9999 的整數就用預設值。
-list_timeout=60
+# 外掛段另給 240 秒：遠端目錄沒有快取時要抓完整份（約 2.4 萬筆，2026-12-23 Windows 實測約 120 秒、前一天約 3 分鐘），
+# 抓完才寫快取（3 小時有效），太早中止等於每次都白抓。
+# CODEX_CHECK_LIST_TIMEOUT_SEC 是測試接縫，兩個時限一起換；不是 1–9999 的整數就用預設值。
+list_timeout=60; plugin_timeout=240
 case "${CODEX_CHECK_LIST_TIMEOUT_SEC:-}" in
   ''|0*|*[!0-9]*|?????*) ;;
-  *) list_timeout="$CODEX_CHECK_LIST_TIMEOUT_SEC" ;;
+  *) list_timeout="$CODEX_CHECK_LIST_TIMEOUT_SEC"; plugin_timeout="$list_timeout" ;;
 esac
-codex_list() {  # codex_list <plugin|mcp|features>
+# 遠端目錄抓不到時 codex 仍 exit 0，只在 stderr 印一句警告，stdout 剩本機外掛。當成正常會把其餘外掛報成被移除，
+# --update-baseline 也會收下殘缺清單 ⇒ 看 stderr，抓到就回 75（呼叫端當查詢失敗）。其他 stderr 是雜訊，照舊忽略。
+list_err="$(mktemp "${TMPDIR:-/tmp}/codex-check-list.XXXXXX" 2>/dev/null || true)"
+codex_list() {  # codex_list <plugin|mcp|features> <秒>
+  local lrc
   perl -e '
     my $t = shift;
     my $pid = fork();
@@ -108,17 +115,31 @@ codex_list() {  # codex_list <plugin|mcp|features>
     alarm $t;
     waitpid($pid, 0);
     exit(($? & 127) ? 128 + ($? & 127) : $? >> 8);
-  ' "$list_timeout" codex "$1" list </dev/null 2>/dev/null
+  ' "$2" codex "$1" list </dev/null 2>"${list_err:-/dev/null}"
+  lrc=$?
+  if [ "$lrc" -eq 0 ] && [ "$1" = "plugin" ]; then
+    # 讀不到 stderr（暫存檔建不出來）就無法確認清單完整，一樣不採信。
+    if [ -z "$list_err" ]; then lrc=76
+    else
+      grep -q 'failed to list remote marketplace plugins' "$list_err"
+      case $? in 0) lrc=75 ;; 1) ;; *) lrc=76 ;; esac
+    fi
+  fi
+  return "$lrc"
 }
-list_note() {  # list_note <rc>：逾時才有內容
-  [ "$1" -ne 142 ] || printf '%s' "：超過 ${list_timeout} 秒沒有回應，已中止；多半是連線問題，稍後重跑"
+list_note() {  # list_note <rc> <秒>：逾時或遠端清單抓不到才有內容
+  case "$1" in
+    142) printf '%s' "：超過 ${2} 秒沒有回應，已中止；多半是連線問題，稍後重跑" ;;
+    75) printf '%s' "：遠端外掛清單抓取失敗，只剩本機外掛，結果不採信；多半是連線問題，稍後重跑" ;;
+    76) printf '%s' "：讀不到 codex 的錯誤輸出，無法確認清單完整，結果不採信；檢查暫存目錄" ;;
+  esac
 }
 
 collect_capability_snapshot() {
   local raw rc raw_n unk rf cfg cfg_raw
 
   cap_plugins_items=""; cap_plugins_status="FAILED"
-  raw="$(codex_list plugin)"; rc=$?; cap_plugins_note="$(list_note "$rc")"
+  raw="$(codex_list plugin "$plugin_timeout")"; rc=$?; cap_plugins_note="$(list_note "$rc" "$plugin_timeout")"
   if [ "$rc" -eq 0 ]; then
     # rawN 排除已知 boilerplate（零外掛訊息 'No ...'、Marketplace 前導/路徑行、表頭）：
     # 乾淨機器零外掛屬 EMPTY 而非 UNPARSEABLE，否則新機永遠建不了 baseline（2026-07-16 真 codex 實測）。
@@ -141,7 +162,7 @@ collect_capability_snapshot() {
   fi
 
   cap_mcp_items=""; cap_mcp_status="FAILED"
-  raw="$(codex_list mcp)"; rc=$?; cap_mcp_note="$(list_note "$rc")"
+  raw="$(codex_list mcp "$list_timeout")"; rc=$?; cap_mcp_note="$(list_note "$rc" "$list_timeout")"
   if [ "$rc" -eq 0 ]; then
     # 'No MCP servers configured...' 屬零項 boilerplate → 排除於解析與 rawN（乾淨機器走 EMPTY）
     raw_n="$(printf '%s\n' "$raw" | awk '
@@ -166,7 +187,7 @@ collect_capability_snapshot() {
   fi
 
   cap_features_items=""; cap_features_status="FAILED"; cap_features_flags=""
-  raw="$(codex_list features)"; rc=$?; cap_features_note="$(list_note "$rc")"
+  raw="$(codex_list features "$list_timeout")"; rc=$?; cap_features_note="$(list_note "$rc" "$list_timeout")"
   if [ "$rc" -eq 0 ]; then
     raw_n="$(printf '%s\n' "$raw" | awk '
       /^[[:space:]]*$/ {next}
@@ -440,9 +461,9 @@ invoke_baseline_check() {
   echo
 }
 
-# 能力面盤點＋baseline 比對無模型推理、成本低 → 放在 24h 快取檢查之前，每次呼叫都跑（貴的 smoke test 仍走快取）。
+# 能力面盤點＋baseline 比對不花模型額度 → 放在 24h 快取檢查之前，每次呼叫都跑（貴的 smoke test 仍走快取）。
 # ⚠️ 頂層是 set -euo pipefail；盤點大量用 codex 子指令 + grep(無匹配回 1)，先關 -e/pipefail 再還原。
-echo "codex-check: 盤點能力面中（外掛清單要連線查詢，每段最長等 ${list_timeout} 秒）"
+echo "codex-check: 盤點能力面中（外掛清單要連線抓完整目錄，沒有快取時約 2 到 3 分鐘、最長等 ${plugin_timeout} 秒；其他段最長 ${list_timeout} 秒）"
 set +e; set +o pipefail
 collect_capability_snapshot
 show_capability_surface

@@ -213,7 +213,7 @@ transcript_note() {
 }
 # 一般失敗時附上 codex 自己的錯誤行原文，不下原因判斷。取 stderr 尾 40 行裡**最後一條**行首 ERROR：前面常有
 # 多行 `ERROR: Reconnecting… n/5`；分大小寫，才不會抓到 worker 跑 git／編譯器印的 `error: …`。沒有 ERROR 行時，只有沒看到啟動橫幅（例如 PATH 上找不到 codex）才退回
-# stderr 第一行；啟動過的話尾端多半是推理軌跡，附上去只會誤導。codex-consult.sh 與 codex-exec.sh 各一份，要一起改。
+# stderr 第一行（略過 warning: 行：棄用警告印在真正的錯誤之前）；啟動過的話尾端多半是推理軌跡，附上去只會誤導。codex-consult.sh 與 codex-exec.sh 各一份，要一起改。
 # ⚠️ pipefail 之下不接 `| head`：head 提早關管線會讓上游收 SIGPIPE。`| tail -n 1` 會讀完輸入，`grep -m 1` 直接讀 here-string。
 codex_error_note() {  # codex_error_note <stderr 全文>
   _label="codex 最後的錯誤行（原文）"
@@ -221,7 +221,7 @@ codex_error_note() {  # codex_error_note <stderr 全文>
   _line="$(grep -E '^[[:space:]]*ERROR([^0-9A-Za-z]|$)' <<< "$_tail" | tail -n 1 || true)"
   if [ -z "$_line" ] && ! grep -q '^OpenAI Codex v' <<< "$1"; then
     _label="stderr 沒有 codex 啟動橫幅，第一行（原文）"
-    _line="$(grep -m 1 -vE '^[[:space:]]*(Reading prompt from stdin.*|tokens used|[0-9,.[:space:]]*)$' <<< "$1" || true)"
+    _line="$(grep -m 1 -vE '^[[:space:]]*(Reading prompt from stdin.*|[Ww][Aa][Rr][Nn][Ii][Nn][Gg]:.*|tokens used|[0-9,.[:space:]]*)$' <<< "$1" || true)"
   fi
   _line="$(printf '%s' "$_line" | LC_ALL=C tr '\000-\037\177' ' ' || true)"
   [ -n "$_line" ] || return 0
@@ -260,9 +260,11 @@ set +e
 # memories 隔離(2026-07-10)：Codex 全域 config 開了 [memories]，會把過往記憶注入 session。
 # consult 要當「獨立第二意見」→ use_memories=false 斷讀入(否則反方審查被過往記憶污染)、
 # generate_memories=false 斷寫出(否則簡報進全域 memories，下次 consult 又讀到，自我強化閉環)。
+# 審核者固定 user（2026-12-23）：0.180.0 對 read-only 的預設本來就是人工審核；寫明是防 config.toml 日後設成自動審查，
+# 讓唯讀諮詢跟著能在沙箱外執行。用 -c 的理由見 codex-exec.sh。
 # 0.144.1(Windows 實測)：關掉後 NO_MEMORIES_VISIBLE、exit 0、MCP 工具面/沙箱邊界皆不受影響。
 codex exec --sandbox read-only --ephemeral --skip-git-repo-check \
-  -c memories.use_memories=false -c memories.generate_memories=false \
+  -c approvals_reviewer=user -c memories.use_memories=false -c memories.generate_memories=false \
   ${root_args[@]+"${root_args[@]}"} -C "$dir" \
   ${schema_args[@]+"${schema_args[@]}"} \
   < "$brief_tmp" 2> "$err_tmp" | tee -a "$log" | tee "$ans_tmp"

@@ -413,8 +413,8 @@ try {
   $capacity = 'ERROR: Selected model is at capacity. Please try a different model.'
   # 真實形狀：前面多行 Reconnecting，最後一條才是原因，後面還有 tokens used 與數字行。
   $capErr = $banner + "ERROR: Reconnecting... 1/5`nERROR: Reconnecting... 5/5`n$capacity`ntokens used`n21,082`n"
-  # codex 讀 stdin 時第一行固定是 Reading prompt…；橫幅前就失敗時，要跳過它才附得到真正原因。
-  $missing = "Reading prompt from stdin...`n'`"C:\npm\codex.cmd`"' is not recognized as an internal or external command,`noperable program or batch file.`n"
+  # codex 讀 stdin 時第一行固定是 Reading prompt…與棄用警告（0.180.0 實測）；橫幅前就失敗時，要跳過它們才附得到真正原因。
+  $missing = "Reading prompt from stdin...`nWarning: -c/--config for memories.use_memories is deprecated. Use --read-memories or --no-read-memories.`n'`"C:\npm\codex.cmd`"' is not recognized as an internal or external command,`noperable program or batch file.`n"
   $tokenErr = $banner + "ERROR: Your access token could not be refreshed because you have since logged out or signed in to another account. Please sign in again.`n"
   $longErr = $banner + "ERROR: A" + [char]27 + [char]7 + "B" + ("x" * 400) + "TAIL`n"
   # 小寫 error: 是 worker 跑的工具印的，不是 codex 的錯誤行。

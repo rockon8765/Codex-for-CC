@@ -163,14 +163,14 @@ function Get-TranscriptNote {
 }
 # 一般失敗時附上 codex 自己的錯誤行原文，不下原因判斷。取 stderr 尾 40 行裡**最後一條**行首 ERROR：前面常有
 # 多行 `ERROR: Reconnecting… n/5`；分大小寫，才不會抓到 worker 跑 git／編譯器印的 `error: …`。沒有 ERROR 行時，只有沒看到啟動橫幅（例如找不到 codex.cmd）才退回
-# stderr 第一行；啟動過的話尾端多半是推理軌跡，附上去只會誤導。codex-consult.ps1 與 codex-exec.ps1 各一份，要一起改。
+# stderr 第一行（略過 warning: 行：棄用警告印在真正的錯誤之前）；啟動過的話尾端多半是推理軌跡，附上去只會誤導。codex-consult.ps1 與 codex-exec.ps1 各一份，要一起改。
 function Get-CodexErrorNote([string]$text) {
   $lines = @("$text" -split "`r?`n")
   $label = 'codex 最後的錯誤行（原文）'
   $line = @($lines | Select-Object -Last 40 | Where-Object { $_ -cmatch '^\s*ERROR([^0-9A-Za-z]|$)' }) | Select-Object -Last 1
   if (-not $line -and $text -notmatch '(?m)^OpenAI Codex v') {
     $label = 'stderr 沒有 codex 啟動橫幅，第一行（原文）'
-    $line = @($lines | Where-Object { $_ -notmatch '^\s*(Reading prompt from stdin.*|tokens used|[\d,.\s]*)$' }) | Select-Object -First 1
+    $line = @($lines | Where-Object { $_ -notmatch '^\s*(Reading prompt from stdin.*|warning:.*|tokens used|[\d,.\s]*)$' }) | Select-Object -First 1
   }
   if (-not $line) { return '' }
   $line = ($line -replace '[\x00-\x1f\x7f]', ' ').Trim()
@@ -252,8 +252,11 @@ try {
   # memories 隔離(2026-07-10)：Codex 全域 config 開了 [memories]。派工關掉 memories 讀寫是為
   # (a)可重現：worker 只依本簡報行事，不受過往記憶漂移影響；(b)斷閉環：不把本專案實作細節寫進
   # 全域 memories，否則下次同專案 consult 讀到→反方獨立性被污染。與 consult 對稱處理。
+  # 審核者固定 user（2026-12-23）：Codex 0.180.0 起 workspace-write 沒指定審核者時預設自動審查，可能核准 worker 在
+  # 沙箱外執行（實測檔案寫到 -Dir 之外）。headless 沒有人可按，固定 user ＝ 這類請求立即被拒，與 0.179.0 以前相同。
+  # 用 -c 不用 --approvals-reviewer：舊版 CLI 不認得新旗標會直接失敗；-c 新舊都行，只多印一行棄用警告。
   # $rootArg（專案指示根，見上方）沒有大括號、不佔 -f 編號；空字串時本行與加入前逐位相同。
-  $inner = ('"{0}" exec --sandbox workspace-write --skip-git-repo-check -c memories.use_memories=false -c memories.generate_memories=false ' + $rootArg + '-C "{1}" ' + $schemaArg + '--output-last-message "{2}" < "{3}" 2> "{4}"') -f $codexCmd, $dirArg, $lastRun, $brief, $errFile, $SchemaFile
+  $inner = ('"{0}" exec --sandbox workspace-write --skip-git-repo-check -c approvals_reviewer=user -c memories.use_memories=false -c memories.generate_memories=false ' + $rootArg + '-C "{1}" ' + $schemaArg + '--output-last-message "{2}" < "{3}" 2> "{4}"') -f $codexCmd, $dirArg, $lastRun, $brief, $errFile, $SchemaFile
 
   # ══ native capture scope ══════════════════════════════════════════════════
   # 唯一任務：把 codex 跑完、把退出碼與兩條 stream 完整帶出來。

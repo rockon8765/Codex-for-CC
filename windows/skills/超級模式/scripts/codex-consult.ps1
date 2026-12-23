@@ -396,14 +396,14 @@ function Get-TranscriptNote {
 }
 # 一般失敗時附上 codex 自己的錯誤行原文，不下原因判斷。取 stderr 尾 40 行裡**最後一條**行首 ERROR：前面常有
 # 多行 `ERROR: Reconnecting… n/5`；分大小寫，才不會抓到 worker 跑 git／編譯器印的 `error: …`。沒有 ERROR 行時，只有沒看到啟動橫幅（例如找不到 codex.cmd）才退回
-# stderr 第一行；啟動過的話尾端多半是推理軌跡，附上去只會誤導。codex-consult.ps1 與 codex-exec.ps1 各一份，要一起改。
+# stderr 第一行（略過 warning: 行：棄用警告印在真正的錯誤之前）；啟動過的話尾端多半是推理軌跡，附上去只會誤導。codex-consult.ps1 與 codex-exec.ps1 各一份，要一起改。
 function Get-CodexErrorNote([string]$text) {
   $lines = @("$text" -split "`r?`n")
   $label = 'codex 最後的錯誤行（原文）'
   $line = @($lines | Select-Object -Last 40 | Where-Object { $_ -cmatch '^\s*ERROR([^0-9A-Za-z]|$)' }) | Select-Object -Last 1
   if (-not $line -and $text -notmatch '(?m)^OpenAI Codex v') {
     $label = 'stderr 沒有 codex 啟動橫幅，第一行（原文）'
-    $line = @($lines | Where-Object { $_ -notmatch '^\s*(Reading prompt from stdin.*|tokens used|[\d,.\s]*)$' }) | Select-Object -First 1
+    $line = @($lines | Where-Object { $_ -notmatch '^\s*(Reading prompt from stdin.*|warning:.*|tokens used|[\d,.\s]*)$' }) | Select-Object -First 1
   }
   if (-not $line) { return '' }
   $line = ($line -replace '[\x00-\x1f\x7f]', ' ').Trim()
@@ -418,8 +418,10 @@ try {
   # consult 必須是「獨立第二意見」→ use_memories=false 斷讀入(否則反方審查被過往記憶污染)、
   # generate_memories=false 斷寫出(否則簡報進全域 memories，下次 consult 又讀到，形成自我強化閉環)。
   # 0.144.1 實測：加這兩個 -c 後 MEMORIES: NO_MEMORIES_VISIBLE、exit 0、MCP 工具面/沙箱邊界皆不受影響。
+  # 審核者固定 user（2026-12-23）：0.180.0 對 read-only 的預設本來就是人工審核；寫明是防 config.toml 日後設成自動審查，
+  # 讓唯讀諮詢跟著能在沙箱外執行。用 -c 的理由見 codex-exec.ps1。
   # $rootArg（專案指示根，見上方）沒有大括號、不佔 -f 編號；空字串時本行與加入前逐位相同。
-  $inner = ('"{0}" exec --sandbox read-only --ephemeral --skip-git-repo-check -c memories.use_memories=false -c memories.generate_memories=false ' + $rootArg + '-C "{1}" ' + $schemaArg + '< "{2}" 2> "{3}"') -f $codexCmd, $dirArg, $brief, $errFile, $SchemaFile
+  $inner = ('"{0}" exec --sandbox read-only --ephemeral --skip-git-repo-check -c approvals_reviewer=user -c memories.use_memories=false -c memories.generate_memories=false ' + $rootArg + '-C "{1}" ' + $schemaArg + '< "{2}" 2> "{3}"') -f $codexCmd, $dirArg, $brief, $errFile, $SchemaFile
 
   # ══ native capture scope ══════════════════════════════════════════════════
   # 這一段的唯一任務是「把 codex 跑完、把退出碼與兩條 stream 完整帶出來」。
