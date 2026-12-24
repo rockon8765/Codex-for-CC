@@ -5,7 +5,8 @@
 # 能力面 baseline（~/.claude/.codex-check-baseline）：不自動建立——無 baseline 時警示 NO_BASELINE，
 # 以 -u/--update-baseline 建立/更新（唯一支援途徑；先過盤點檢查、等 smoke 通過才落檔）。結果以輸出行
 # UPDATE_BASELINE=OK / REFUSED / NOT_APPLIED 為權威訊號（被拒回 exit 2，但 smoke 失敗 passthrough 也可能
-# 是 2，automation 勿只看 exit code）。姿態 A：漂移只警示、不影響 exit code；依賴旗標缺失時不寫也不採信
+# 是 2，automation 勿只看 exit code）。唯一有問題的段是 hooks 無法判定、而且已有 baseline 時，其他段照常更新，
+# hooks 沿用舊值並寫入 hooks_unconfirmed=<該值最後接受的時間>，哨兵為 `UPDATE_BASELINE=OK（hooks 未確認…）`。姿態 A：漂移只警示、不影響 exit code；依賴旗標缺失時不寫也不採信
 # smoke 快取（不讓 24h 快取蓋掉不相容訊號）。
 # Tool timeout: 360000ms — smoke test 走 Codex 推理，常超過 2 分鐘預設。
 # ⚠️ 目標 macOS 內建 bash 3.2：不可用關聯陣列/${var,,}；間接展開 ${!v} 與 <() 可用。
@@ -39,6 +40,8 @@ smoke_diag=""   # smoke 失敗時的診斷；等失敗狀態都完成後才印�
 trap 'rm -f "$cache_tmp" "$baseline_tmp" "$lastmsg_file" "$list_err"' EXIT
 # --update-baseline 通過盤點檢查後先掛起，等 smoke 通過（或快取命中=近期 smoke OK）才真正落檔。
 baseline_pending="0"
+# hooks 無法判定時沿用 baseline 舊值（見 invoke_baseline_check）：hooks_carry=1 才沿用；ok_note 接在 OK 哨兵後面。
+hooks_carry="0"; hooks_since=""; ok_note=""
 # consult/exec 腳本實際依賴的 exec 旗標（升級後若從 help 消失＝相容性斷裂訊號，要大聲講）。
 # 短旗標 -C/-c 也是真依賴，但 help 內單字母比對誤報率高，不納入探測——其為 CLI 核心介面，
 # 消失時上述長旗標幾乎必同動。
@@ -316,7 +319,7 @@ read_baseline_file() {
   # 只切第一個 =、重複 key＝corrupt、缺任一段 key＝corrupt；corrupt 不自動覆寫（防誤蓋真 baseline）。
   # Windows 寫檔 UTF-8 BOM＋CRLF（使用者可能跨平台同步 home）→ 本 parser 容忍 BOM 與 CRLF。
   bl_state="none"
-  bl_format=""; bl_captured=""; bl_codex_version=""; bl_exec_flags=""; bl_plugins=""; bl_mcp=""; bl_features=""; bl_hooks=""
+  bl_format=""; bl_captured=""; bl_codex_version=""; bl_exec_flags=""; bl_plugins=""; bl_mcp=""; bl_features=""; bl_hooks=""; bl_hooks_unconfirmed=""
   [ -f "$baseline_file" ] || return 0
   bl_state="corrupt"
   local line key val k seen=" " first=1 bom=$'\xef\xbb\xbf' key_re='^[a-z_]+$'
@@ -337,6 +340,7 @@ read_baseline_file() {
       mcp) bl_mcp="$val" ;;
       features) bl_features="$val" ;;
       hooks) bl_hooks="$val" ;;
+      hooks_unconfirmed) bl_hooks_unconfirmed="$val" ;;   # 選填；沒有這行＝hooks 值是當次確認的
     esac
   done < "$baseline_file"
   [ "$bl_format" = "1" ] || return 0
@@ -354,6 +358,10 @@ write_baseline_file() {
     echo "format=1"
     echo "captured=$(date +%Y-%m-%dT%H:%M:%S%z)"
     for k in $cap_sections; do
+      if [ "$k" = "hooks" ] && [ "$hooks_carry" = "1" ]; then
+        printf 'hooks=%s\nhooks_unconfirmed=%s\n' "$bl_hooks" "$hooks_since"
+        continue
+      fi
       v="cap_${k}_items"
       echo "${k}=$(join_list "${!v}" ',')"
     done
@@ -373,6 +381,15 @@ invoke_baseline_check() {
   read_baseline_file
 
   if [ "$update_baseline" = "1" ]; then
+    # hooks 特例（CODEX-CHECK-HOOKS-INVENTORY，2026-12-24）：空的 [hooks.state] 會讓 hooks 永遠 UNPARSEABLE，整份 baseline
+    # 就永遠更新不了，其他段的真漂移被埋在舊差異裡。只有它一段有問題、又有接受過的值可沿用時，其他段照常更新；
+    # hooks 不寫成空，之後每次都列為 UNKNOWN。讀不到 config（FAILED）、沒有 baseline 或壞檔 → 照舊拒絕。
+    if [ "$bad_sections" = "hooks" ] && [ "$cap_hooks_status" = "UNPARSEABLE" ] && [ "$bl_state" = "ok" ]; then
+      hooks_carry="1"; bad_sections=""
+      hooks_since="${bl_hooks_unconfirmed:-${bl_captured:-unknown}}"   # 連續沿用時保留最初的時間
+      ok_note="（hooks 未確認，沿用 ${hooks_since} 的值）"
+      echo "  * 注意: hooks 段無法判定 -- 其他段照常更新，hooks 沿用 baseline 舊值並標為未確認"
+    fi
     if [ -n "$bad_sections" ]; then
       # 使用者明確要求 mutation 卻被拒 → exit 2（誠實命令契約：exit 0 會讓 automation 誤以為已接受）。
       # marker 行是權威訊號：smoke 失敗 passthrough 也可能 exit 2，單看 exit code 有歧義。
@@ -384,6 +401,8 @@ invoke_baseline_check() {
     if [ "$bl_state" = "ok" ]; then
       for k in $cap_sections; do
         sv="cap_${k}_status"; st="${!sv}"; iv="bl_${k}"
+        # hooks 沒有 EMPTY 狀態：config 沒有 hooks.state 時是 OK＋空清單
+        if [ "$k" = "hooks" ] && [ "$st" = "OK" ] && [ -z "$cap_hooks_items" ]; then st="EMPTY"; fi
         if [ "$st" = "EMPTY" ] && [ -n "${!iv}" ]; then
           echo "  * 注意: ${k} 段現為空、原 baseline 非空 -- 若非刻意移除，請先人工確認再信任新 baseline"
         fi
@@ -407,12 +426,18 @@ invoke_baseline_check() {
     return 0
   fi
 
-  local drift_lines="" unknown_lines=""
+  local drift_lines="" unknown_lines="" hooks_note="" note
+  # 沿用的 hooks 值比 captured 舊：比對結果要講清楚是哪一天接受的
+  [ -z "$bl_hooks_unconfirmed" ] || hooks_note="（hooks 基準值沿用自 ${bl_hooks_unconfirmed}）"
   for k in $cap_sections; do
     sv="cap_${k}_status"; st="${!sv}"
     iv="bl_${k}"; old_csv="${!iv}"
     if [ "$st" = "FAILED" ]; then
       unknown_lines="${unknown_lines}  ${k}: 查詢失敗（查不到 ≠ 能力消失，不視為漂移）
+"; continue
+    fi
+    if [ "$k" = "hooks" ] && [ "$st" = "UNPARSEABLE" ] && [ -n "$bl_hooks_unconfirmed" ]; then
+      unknown_lines="${unknown_lines}  hooks: 無法判定有效 hook 集合（UNPARSEABLE）-- baseline 的 hooks 值沿用自 ${bl_hooks_unconfirmed}，尚未確認；不視為漂移
 "; continue
     fi
     if [ "$st" = "UNPARSEABLE" ]; then
@@ -441,9 +466,10 @@ invoke_baseline_check() {
 "
       fi
     else
-      [ -n "$added" ] && drift_lines="${drift_lines}  ${k} +: $(join_list "$added" ', ')
+      note=""; [ "$k" != "hooks" ] || note="$hooks_note"
+      [ -n "$added" ] && drift_lines="${drift_lines}  ${k} +: $(join_list "$added" ', ')${note}
 "
-      [ -n "$removed" ] && drift_lines="${drift_lines}  ${k} -: $(join_list "$removed" ', ')
+      [ -n "$removed" ] && drift_lines="${drift_lines}  ${k} -: $(join_list "$removed" ', ')${note}
 "
     fi
   done
@@ -456,7 +482,7 @@ invoke_baseline_check() {
     printf '%s' "$drift_lines"
     echo "檢視上述變更；確認符合預期後執行 codex-check.sh --update-baseline 接受為新 baseline。（提醒非閘門，不影響 exit code）"
   elif [ -z "$unknown_lines" ]; then
-    echo "能力面 vs baseline (captured ${bl_captured})：無漂移"
+    echo "能力面 vs baseline (captured ${bl_captured})：無漂移${hooks_note}"
   fi
   echo
 }
@@ -495,7 +521,7 @@ if [ "$force" != "1" ] && [ -f "$cache" ] && \
         # 快取命中＝近期 smoke OK，等同放行條件 → 落檔
         write_baseline_file
         echo "能力面 baseline 已更新: $baseline_file"
-        echo "UPDATE_BASELINE=OK"
+        echo "UPDATE_BASELINE=OK${ok_note}"
       fi
       echo "codex-check: $(( age_s / 3600 ))h 前查過，跳過（-f 強制重查）。上次結果："
       cat "$cache"
@@ -608,7 +634,7 @@ if [ "$baseline_pending" = "1" ]; then
   if [ "$sentinel_ok" = "1" ]; then
     write_baseline_file
     echo "能力面 baseline 已更新: $baseline_file"
-    echo "UPDATE_BASELINE=OK"
+    echo "UPDATE_BASELINE=OK${ok_note}"
   else
     echo "UPDATE_BASELINE=NOT_APPLIED（smoke 失敗，baseline 未動）"
   fi

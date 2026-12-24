@@ -312,6 +312,10 @@ try {
   $r = Invoke-Off $h1
   Test-OffBasics "1" $r $h1
   Check "1 乾淨情境 stderr 不得有 OFF_CLEANUP_ERROR" (-not ($r.Err -match 'OFF_CLEANUP_ERROR')) ("err=" + $r.Err)
+  # -Off 有清到檔時要在 stdout 報數字（2026-12-15）：實機一次 off 無聲刪掉 557 份，只印 super mode: OFF。
+  # $shouldDelete 的 6 個 ＋ 1 個 16 天前的檔 ＝ 7。這一行不印 bytes（與 macOS 的 off 一致）。
+  Check "1 stdout 報 transcript cleanup (off): deleted=7 failed=0" ($r.Out -match 'transcript cleanup \(off\): deleted=7 failed=0') ("out=" + $r.Out)
+  Check "1 -Off 的清理行不含 bytes=" ($r.Out -notmatch 'bytes=') ("out=" + $r.Out)
   foreach ($n in ($shouldDelete + @('codex_exec_20200101_000004_abcdef.txt'))) {
     Check "1 刪：$n" (-not (Test-Path -LiteralPath (Join-Path $l1 $n))) "超過 14 天的逐字稿沒被刪"
   }
@@ -347,6 +351,7 @@ try {
     Check "$sec stderr 有 OFF_CLEANUP_ERROR" ($r.Err -match 'OFF_CLEANUP_ERROR') ("err=" + $r.Err)
     # §3 也要驗：只靠 §2 的話，「呼叫端 preference=Stop 時逐檔錯誤改走 stdout」的 mutant 抓不到（審查實測）。
     Check "$sec stderr 指名失敗的檔" ($r.Err -match [regex]::Escape($lockedName)) ("err=" + $r.Err)
+    Check "$sec stdout 報 deleted=1 failed=1" ($r.Out -match 'transcript cleanup \(off\): deleted=1 failed=1') ("out=" + $r.Out)
   }
 
   # ═══ §4 沒有 logdir ══════════════════════════════════════════════════════
@@ -356,6 +361,7 @@ try {
   $r = Invoke-Off $h4
   Test-OffBasics "4" $r $h4
   Check "4 stderr 不得有 OFF_CLEANUP_ERROR" (-not ($r.Err -match 'OFF_CLEANUP_ERROR')) ("err=" + $r.Err)
+  Check "4 沒有可清的檔 → stdout 不印清理行" ($r.Out -notmatch 'transcript cleanup') ("out=" + $r.Out)
 
   # ═══ §5 super-mode-logs 是檔案不是目錄 ═══════════════════════════════════
   # 驗的是結果（該檔不被刪），不證明 -PathType Container 有效：擋住刪除的是白名單（見檔頭）。
@@ -379,6 +385,7 @@ try {
   Check "6 stderr 有 OFF_CLEANUP_ERROR" ($r.Err -match 'OFF_CLEANUP_ERROR') ("err=" + $r.Err)
   Check "6 stderr 帶出注入的列舉錯誤" ($r.Err -match 'INJECTED enumeration failure') ("err=" + $r.Err)
   Check "6 列舉失敗時不得誤刪" (Test-Path -LiteralPath (Join-Path $l6 $enumOld)) "列舉失敗卻刪了檔（注入沒生效，或受測腳本繞過了 Get-ChildItem）"
+  Check "6 沒有列到任何檔 → stdout 不印清理行" ($r.Out -notmatch 'transcript cleanup') ("out=" + $r.Out)
 
   # ═══ §7–§14 -Cleanup（2026-11-18）═════════════════════════════════════════
   # 與 -Off 同一組條件（頂層 × 白名單 × 14 天），但只清逐字稿：旗標與憑證不動，部分失敗回 exit 1。
@@ -579,11 +586,21 @@ try {
     }
   }
 
+  # ═══ §19 -Off：logdir 裡只有未滿 14 天的逐字稿 → 不印清理行（2026-12-15）═══
+  Write-Output "§19 -Off：只有未滿 14 天的逐字稿 → 不印清理行"
+  $h19 = New-Home "off-recent"
+  $l19 = Get-LogDir $h19
+  $recent19 = "codex_consult_${TODAY}_000000_abcdef.txt"
+  New-LogFile (Join-Path $l19 $recent19) $null
+  $r = Invoke-Off $h19
+  Check "19 stdout 不印清理行" ($r.Out -notmatch 'transcript cleanup') ("out=" + $r.Out)
+  Check "19 近期逐字稿仍在" (Test-Path -LiteralPath (Join-Path $l19 $recent19)) "近期逐字稿被刪了"
+
   # 案數守衛：只證明「沒少跑案」，不證明案子有牙齒（牙齒見檔頭 -Sut 用法）。
-  # §0 3 + §1 (4+1+7+17+3+2+3=37) + §2 (4+4=8) + §3 (4+4=8) + §4 (4+1=5) + §5 (4+1=5) + §6 (4+3=7)
+  # §0 3 + §1 (4+1+2+7+17+3+2+3=39) + §2 (4+5=9) + §3 (4+5=9) + §4 (4+2=6) + §5 (4+1=5) + §6 (4+4=8)
   # + §7 (4+7+3=14) + §8 (3+3+4+3=13) + §9 (7+3=10) + §10 (7+3=10) + §11 (5+3=8) + §12 3
-  # + §13 (3+3=6) + §14 (6×6+1=37) + §15 2 + §16 (2+3=5) + §17 (3+5+4=12) + §18 (3+5+4=12)
-  $expected = 205
+  # + §13 (3+3=6) + §14 (6×6+1=37) + §15 2 + §16 (2+3=5) + §17 (3+5+4=12) + §18 (3+5+4=12) + §19 2
+  $expected = 213
   $ran = $script:pass + $script:fail
   Check "案數守衛：實跑 $expected 案" ($ran -eq $expected) ("實跑=" + $ran + " 期望=" + $expected)
 }

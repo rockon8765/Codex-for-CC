@@ -5,6 +5,8 @@
                         避免擋到其他 session）；WSL/UNC 專案省略 -Scope 用全域強制。
                         -Scope 必須是存在的磁碟機目錄，其他值一律拒收、不啟用。
     -Off                退出：清掉旗標與諮詢憑證，順手清舊逐字稿（範圍見 .NOTES）。收尾時**必跑**。
+                        有符合條件的檔時在 super mode: OFF 之後多印一行
+                        transcript cleanup (off): deleted=<n> failed=<n>。
     -Cleanup [-DryRun]  只清舊逐字稿（範圍與 -Off 相同），**不碰旗標與憑證**，不影響其他 session。
                         -DryRun 只印符合條件的檔數與位元組數、不刪。日常只用討論模式
                         （codex-consult.ps1 -NoCredential）、從不開關超級模式時，靠它執行保留期限。
@@ -159,6 +161,11 @@ elseif ($Off -or $Cleanup) {
   }
   if ($Off) {
     Write-Output "super mode: OFF"
+    # 有符合條件的舊逐字稿時多印一行數字；沒有可清的檔時輸出與舊版相同。
+    # 不印 bytes（與 macOS 的 off 一致）。實機一次 off 曾無聲刪掉 557 份（2026-12-15）。
+    if ($matched -gt 0) {
+      Write-Output "transcript cleanup (off): deleted=$deleted failed=$deleteFailed"
+    }
   }
   else {
     if ($DryRun) {

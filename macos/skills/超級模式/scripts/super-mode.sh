@@ -3,7 +3,8 @@
 #   on [--scope <dir>]  -> 寫 ~/.claude/.super-mode-active（第一行 = scope 路徑或空）。
 #                          --scope：gate 只在該專案底下強制（建議都帶，免擋其他 session）。
 #   off                 -> 清旗標 + 諮詢憑證；順手清 super-mode-logs 頂層 >14 天的 consult／exec
-#                          逐字稿（範圍見 sweep_transcripts）。收尾時必跑。
+#                          逐字稿（範圍見 sweep_transcripts）。收尾時必跑。有符合條件的檔時在
+#                          `super mode: OFF` 之後多印一行 `transcript cleanup (off): deleted=<n> failed=<n>`。
 #   cleanup [--dry-run] -> 只清逐字稿（範圍與 off 相同），**不碰旗標與憑證**，不影響其他 session。
 #                          --dry-run 只印符合條件的檔數與位元組數、不刪。刪除或列舉失敗 exit 1
 #                          （stderr 前綴 CLEANUP_ERROR）；off 遇到同樣的失敗仍 exit 0。
@@ -137,6 +138,11 @@ case "${1:-status}" in
       echo "OFF_CLEANUP_ERROR: 逐字稿清理未完整（刪除失敗 ${SWEEP_FAILED} 個）；旗標與憑證已清除，super mode 仍為 OFF。" >&2
     fi
     echo "super mode: OFF"
+    # 有符合條件的舊逐字稿時多印一行數字；沒有可清的檔時輸出與舊版相同。
+    # 不印 bytes：off 不取檔案大小（stats=no）。實機一次 off 曾無聲刪掉 557 份（2026-12-15）。
+    if [ "$SWEEP_MATCHED" -gt 0 ]; then
+      echo "transcript cleanup (off): deleted=${SWEEP_DELETED} failed=${SWEEP_FAILED}"
+    fi
     ;;
   cleanup)
     # 只清逐字稿：不讀、不寫、不刪旗標與憑證（那是 off 的事，而且 off 會影響同機其他 session）。
