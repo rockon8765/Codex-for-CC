@@ -1,11 +1,13 @@
 # 上游漂移稽核（增補）：超級模式 skill vs Claude Fable 5.2／gpt-6.3-astra、Claude Code 2.1.345／2.1.346、Codex CLI 0.177.4（2026-12-14）
 
-> 版本：v1.0（2026-12-14）｜狀態：**唯讀稽核**（未動產品碼、未改既有文件、未 commit）｜受 [`AGENTS.md`](../AGENTS.md)「個人工具模式」約束
+> 版本：v1.0（2026-12-14）｜狀態：**稽核當下唯讀**（未動產品碼、未改既有文件、未 commit）；之後依使用者裁決執行了 §5 的一部分，見下面的執行紀錄｜受 [`AGENTS.md`](../AGENTS.md)「個人工具模式」約束
 > 接續：[`AUDIT-upstream-drift-2026-10-17.md`](AUDIT-upstream-drift-2026-10-17.md)（以下稱「10/17 稽核」）。10/17 稽核與之後登錄進 [`backlog.md`](backlog.md) 的項目都是 baseline，**本檔只列差異**。
 > 觸發：使用者要求「因為模型更新了不少，請針對 Fable 5.2 和 gpt-6.3-astra 做一次稽核，感覺應該可以簡化不少」。所以本輪比前幾輪多一個問題：**哪些文字與機制可以拿掉**。
 > 方法：3 條研究線（Claude Code changelog 與文件、Codex release 與原始碼、兩家官方模型指引）→ 3 個對抗驗證者逐條重讀一手來源、預設嘗試推翻（42 條判決：18 確認、24 修正、0 推翻）→ 主線親跑本機 probe 與量測 → Codex 反方諮詢 → Claude 裁決。證據狀態沿用：`CONFIRMED`＝親讀一手來源或親跑指令；`CANDIDATE`＝只有第三方報告或讀碼推論；`INCONCLUSIVE`＝證據矛盾。
 >
 > **出處**：本檔引用的 Codex CLI 文案出自 openai/codex（Apache-2.0）；見 repo 根目錄的 [`LICENSE`](../LICENSE)、[`NOTICE`](../NOTICE) 與 [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md)。
+>
+> **執行紀錄（2026-12-15 補記）**：§5 第 1、2 批在 commit `8ded38b` 執行；第 3 批第 2 項（審查輸入）屬 §6.1，同一個 commit 做掉。第 3 批第 4 項在 `03b70ca`（PR [#16](https://github.com/rockon8765/Codex-for-CC/pull/16)）。第 3 批第 1、3、5 項與第 4 批第 1 項在 PR [#17](https://github.com/rockon8765/Codex-for-CC/pull/17)。不在稽核範圍內、但屬同一個配額判準的 workspace 額度文案在 PR [#18](https://github.com/rockon8765/Codex-for-CC/pull/18)。尚未執行：第 3 批第 6 項、第 4 批第 2 項、「量測後再議」與「交使用者裁決」各項。逐項現況以 [`backlog.md` 的 2026-12-14 登錄](backlog.md#drift-1214)為準；本檔其餘內容維持撰寫當時的敘述，沒有回頭改寫。
 
 ---
 
@@ -194,7 +196,7 @@ prompt 層與 10/17 相同。**實際嘗試派子代理的比例在 6.3 明顯�
 
 ---
 
-## 5. 簡化提案（**未執行**；等使用者裁決）
+## 5. 簡化提案（撰寫時**未執行**；之後的執行狀況見檔頭「執行紀錄」）
 
 > 排序採 Codex 的替代排序（§8）：先訂正已變的事實，再重排，再搬移；Codex 權限相關的旗標全部移出預設方案。每一批都是 Windows＋macOS 一起改，`linux/` 不動。
 

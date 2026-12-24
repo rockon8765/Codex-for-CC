@@ -216,6 +216,10 @@ mkf "$dirlike/inner.txt" "$OLD"; touch -t "$OLD" "$dirlike"
 run_off "$h1"
 basics "1" "$h1"
 chk "1 乾淨情境 stderr 不得有 OFF_CLEANUP_ERROR" "$(hasnt "$ERR" OFF_CLEANUP_ERROR)" "err=${ERR}"
+# off 有清到檔時要在 stdout 報數字（2026-12-15）：實機一次 off 無聲刪掉 557 份，只印 super mode: OFF。
+# 6 個 DEL ＋ 1 個 16 天前的檔 ＝ 7。off 不取檔案大小，所以這一行沒有 bytes=。
+chk "1 stdout 報 transcript cleanup (off): deleted=7 failed=0" "$(has "$OUT" "transcript cleanup (off): deleted=7 failed=0")" "out=${OUT}"
+chk "1 off 的清理行不含 bytes=" "$(hasnt "$OUT" "bytes=")" "out=${OUT}"
 for n in $DEL codex_exec_20200101_000004_abcdef.txt; do
   chk "1 刪：${n}" "$(yes_if [ ! -e "$l1/$n" ])" "超過 14 天的逐字稿沒被刪"
 done
@@ -244,6 +248,7 @@ chk "2 失敗的檔仍在" "$(yes_if [ -e "$l2/$LOCKED" ])"
 chk "2 其他舊逐字稿照清（不因單一失敗放棄）" "$(yes_if [ ! -e "$l2/$OTHER" ])"
 chk "2 stderr 有 OFF_CLEANUP_ERROR" "$(has "$ERR" OFF_CLEANUP_ERROR)" "err=${ERR}"
 chk "2 stderr 指名失敗的檔" "$(has "$ERR" "$LOCKED")" "err=${ERR}"
+chk "2 stdout 報 deleted=1 failed=1" "$(has "$OUT" "transcript cleanup (off): deleted=1 failed=1")" "out=${OUT}"
 
 # ═══ §3 原生鎖定（chflags uchg；BSD userland 才有）══════════════════════════
 # native_ran：1＝跑了 8 案；darwin_missing＝Darwin 缺 chflags 記 1 案 FAIL；其餘（SKIP）0 案。
@@ -263,6 +268,7 @@ elif command -v chflags >/dev/null 2>&1; then
   chk "3 其他舊逐字稿照清" "$(yes_if [ ! -e "$l3/$OTHER" ])"
   chk "3 stderr 有 OFF_CLEANUP_ERROR" "$(has "$ERR" OFF_CLEANUP_ERROR)" "err=${ERR}"
   chk "3 stderr 指名失敗的檔" "$(has "$ERR" "$LOCKED")" "err=${ERR}"
+  chk "3 stdout 報 deleted=1 failed=1" "$(has "$OUT" "transcript cleanup (off): deleted=1 failed=1")" "out=${OUT}"
   native_ran=1
 elif [ "$(uname -s)" = "Darwin" ]; then
   chk "3 Darwin 上必須有 chflags（原生鎖定案不得跳過）" 1
@@ -283,6 +289,7 @@ chk "4 注入確實發生（shim 留痕）" "$(has "$(cat "$root/fault-trace")" 
 chk "4 stderr 有 OFF_CLEANUP_ERROR" "$(has "$ERR" OFF_CLEANUP_ERROR)" "err=${ERR}"
 chk "4 stderr 帶出 find 的退出碼" "$(has "$ERR" "find rc=1")" "err=${ERR}"
 chk "4 列舉失敗時不得誤刪" "$(yes_if [ -e "$l4/$OTHER" ])"
+chk "4 沒有列到任何檔 → stdout 不印清理行" "$(hasnt "$OUT" "transcript cleanup")" "out=${OUT}"
 
 # ═══ §5 沒有 logdir ══════════════════════════════════════════════════════════
 echo "§5 沒有 super-mode-logs"
@@ -290,6 +297,7 @@ h5="$(new_home nolog)"; "$REAL_RM" -rf "$h5/.claude/super-mode-logs"
 run_off "$h5"
 basics "5" "$h5"
 chk "5 stderr 不得有 OFF_CLEANUP_ERROR" "$(hasnt "$ERR" OFF_CLEANUP_ERROR)" "err=${ERR}"
+chk "5 沒有可清的檔 → stdout 與舊版相同（只有 super mode: OFF）" "$(yes_if [ "$OUT" = "super mode: OFF" ])" "out=${OUT}"
 
 # ═══ §6 super-mode-logs 是檔案不是目錄 ═══════════════════════════════════════
 echo "§6 super-mode-logs 是檔案"
@@ -415,13 +423,21 @@ FAULT_VANISH="$l14/$OTHER" run_off "$h14"
 chk "14 off 遇到列舉後消失的檔：exit 0" "$(yes_if [ "$RC" = "0" ])" "rc=${RC} err=${ERR}"
 chk "14 off 遇到列舉後消失的檔：不報 OFF_CLEANUP_ERROR（行為同舊版）" "$(hasnt "$ERR" OFF_CLEANUP_ERROR)" "err=${ERR}"
 
+echo "§15 off：logdir 裡只有未滿 14 天的逐字稿 → 不印清理行"
+h15="$(new_home off-recent)"; l15="$h15/.claude/super-mode-logs"
+RECENT15="codex_consult_${TODAY}_000000_abcdef.txt"
+mkf "$l15/$RECENT15"
+run_off "$h15"
+chk "15 stdout 與舊版相同（只有 super mode: OFF）" "$(yes_if [ "$OUT" = "super mode: OFF" ])" "out=${OUT}"
+chk "15 近期逐字稿仍在" "$(yes_if exists "$l15/$RECENT15")"
+
 # 案數守衛：只證明「沒少跑案」，不證明案子有牙齒（牙齒見檔頭參數用法）。
-# §0 1 + §1 (4+1+7+17+3+2+3=37) + §2 (4+5=9) + §3 (4+4=8，或 Darwin 缺 chflags 的 1，或 SKIP 的 0)
-# + §4 (4+4=8) + §5 (4+1=5) + §6 (4+1=5)
+# §0 1 + §1 (4+1+2+7+17+3+2+3=39) + §2 (4+6=10) + §3 (4+5=9，或 Darwin 缺 chflags 的 1，或 SKIP 的 0)
+# + §4 (4+5=9) + §5 (4+2=6) + §6 (4+1=5)
 # + §7 (4+7+3=14) + §8 (3+3+4+3=13) + §9 (9+3=12) + §10 (6+3=9) + §11 3 + §12 (3+3=6)
-# + §13 7 + §14 7
-expected=136
-if [ "$native_ran" = "1" ]; then expected=$((expected+8))
+# + §13 7 + §14 7 + §15 2
+expected=143
+if [ "$native_ran" = "1" ]; then expected=$((expected+9))
 elif [ "$native_ran" = "darwin_missing" ]; then expected=$((expected+1)); fi
 ran=$((pass+fail))
 chk "案數守衛：實跑 ${expected} 案" "$(yes_if [ "$ran" = "$expected" ])" "實跑=${ran} 期望=${expected}"
