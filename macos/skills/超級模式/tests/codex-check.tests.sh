@@ -19,8 +19,9 @@ invoke_check() {  # invoke_check <force|noforce|update> [ENV=V…] — 唯一進
   case "$mode" in
     force)  arg="-f" ;;
     update) arg="-f --update-baseline" ;;   # 鏡像 Windows 測試臺的 -Force -UpdateBaseline
+    update-cached) arg="--update-baseline" ;;   # 不帶 -f：24h 快取命中時走另一條落檔路徑
   esac
-  out="$(env HOME="$fake_home" PATH="$stubs:$PATH" CODEX_STUB_LASTMSG=CODEX_OK "$@" bash "$script" $arg 2>&1)"; rc=$?
+  out="$(env -u CODEX_HOME HOME="$fake_home" PATH="$stubs:$PATH" CODEX_STUB_LASTMSG=CODEX_OK "$@" bash "$script" $arg 2>&1)"; rc=$?
 }
 run_check() { invoke_check force "$@"; }
 assert() {  # assert <測試名> <描述> <0|非0>
@@ -357,13 +358,73 @@ t_b_marketplace_identity_drift() {  # 同名外掛換 marketplace（供應鏈識
   printf '%s' "$out" | grep -qF 'plugins +: alpha@m2'; assert b_mkt_identity "新識別 +" $?
   printf '%s' "$out" | grep -qF 'plugins -: alpha@m1'; assert b_mkt_identity "舊識別 -" $?
 }
-t_b_hooks_unparseable() {  # config 有 hooks.state 但序列化格式變（單引號鍵）→ UNPARSEABLE、拒更新（hooks 洗白代價最高）
+t_b_hooks_unparseable() {  # config 有 hooks.state 但序列化格式變（單引號鍵）→ UNPARSEABLE；沒有 baseline 可沿用時拒更新（hooks 洗白代價最高）
   setup; mkdir -p "$fake_home/.codex"
   printf "[hooks.state.'myhook:abc123']\ntrusted = true\n" > "$fake_home/.codex/config.toml"
   run_check CODEX_STUB_PLUGINS=alpha
   printf '%s' "$out" | grep -qF '受信任 hooks: (UNPARSEABLE'; assert b_hooks_unp "hooks 報 UNPARSEABLE" $?
   invoke_check update CODEX_STUB_PLUGINS=alpha
   if [ "$rc" -eq 2 ]; then assert b_hooks_unp "hooks 失真拒更新 exit 2" 0; else assert b_hooks_unp "hooks 失真拒更新 exit 2（實際 ${rc}）" 1; fi
+}
+hooks_cfg() { mkdir -p "$fake_home/.codex"; printf "$1" > "$fake_home/.codex/config.toml"; }
+hooks_accepted() {  # 前置：接受過 hooks=old:stop:0:0 的 baseline，captured 改成固定的舊日期，才分得出「沿用」與「本次」
+  setup; hooks_cfg '[hooks.state."old:stop:0:0"]\ntrusted_hash = "x"\n'
+  invoke_check update CODEX_STUB_PLUGINS=alpha
+  sed 's/^captured=.*/captured=2026-07-17T01:28:20+0800/' "$bl" > "$bl.t" && mv "$bl.t" "$bl"
+  hooks_cfg '[hooks.state]\n'   # 2026-12-24 真機樣本：只剩空表，無法證明「沒有 hook」
+}
+t_b_hooks_carried() {  # 只有 hooks 無法判定、且有接受過的 baseline → 其他段照常更新，hooks 沿用舊值並標未確認
+  hooks_accepted
+  invoke_check update CODEX_STUB_PLUGINS=alpha,beta
+  assert b_hooks_carry "exit 0" "$rc"
+  has_line 'UPDATE_BASELINE=OK（hooks 未確認'; assert b_hooks_carry "哨兵 OK 註明 hooks 未確認" $?
+  grep -q '^plugins=alpha,beta$' "$bl"; assert b_hooks_carry "其他段已更新" $?
+  grep -q '^hooks=old:stop:0:0$' "$bl"; assert b_hooks_carry "hooks 沿用舊值（不得寫成空）" $?
+  grep -q '^hooks_unconfirmed=2026-07-17T01:28:20+0800$' "$bl"; assert b_hooks_carry "標記 hooks 值最後接受的時間" $?
+  run_check CODEX_STUB_PLUGINS=alpha,beta
+  has_line 'hooks 值沿用自 2026-07-17T01:28:20+0800'; assert b_hooks_carry "之後每次都提醒 hooks 未確認" $?
+  if has_line '能力面漂移' || has_line '無漂移'; then assert b_hooks_carry "不報漂移、也不宣稱無漂移" 1; else assert b_hooks_carry "不報漂移、也不宣稱無漂移" 0; fi
+  invoke_check update-cached CODEX_STUB_PLUGINS=alpha,gamma
+  has_line '跳過（-f 強制重查）'; assert b_hooks_carry "快取命中路徑有走到" $?
+  has_line 'UPDATE_BASELINE=OK（hooks 未確認'; assert b_hooks_carry "快取命中路徑的哨兵同樣註明" $?
+  grep -q '^plugins=alpha,gamma$' "$bl" && grep -q '^hooks=old:stop:0:0$' "$bl" && grep -q '^hooks_unconfirmed=2026-07-17T01:28:20+0800$' "$bl"
+  assert b_hooks_carry "再次沿用時，值與時間都不變" $?
+}
+t_b_hooks_carried_then_confirmed() {  # hooks 恢復可判定 → 拿沿用的舊值比出漂移；再更新一次就清掉未確認標記
+  hooks_accepted
+  invoke_check update CODEX_STUB_PLUGINS=alpha
+  hooks_cfg '[hooks.state."new:stop:0:0"]\ntrusted_hash = "x"\n'
+  run_check CODEX_STUB_PLUGINS=alpha
+  has_line 'hooks +: new:stop:0:0'; assert b_hooks_confirm "新 hook 報成漂移" $?
+  has_line 'hooks -: old:stop:0:0（hooks 基準值沿用自 2026-07-17T01:28:20+0800）'; assert b_hooks_confirm "舊 hook 報成漂移，並註明舊值的接受時間" $?
+  hooks_cfg '[hooks.state."old:stop:0:0"]\ntrusted_hash = "x"\n'
+  run_check CODEX_STUB_PLUGINS=alpha
+  has_line '無漂移（hooks 基準值沿用自 2026-07-17T01:28:20+0800）'; assert b_hooks_confirm "恢復成同一個值：無漂移，同樣註明時間" $?
+  hooks_cfg '[hooks.state."new:stop:0:0"]\ntrusted_hash = "x"\n'
+  invoke_check update CODEX_STUB_PLUGINS=alpha
+  grep -q '^hooks=new:stop:0:0$' "$bl"; assert b_hooks_confirm "接受後寫入新值" $?
+  if grep -q '^hooks_unconfirmed=' "$bl"; then assert b_hooks_confirm "標記已清除" 1; else assert b_hooks_confirm "標記已清除" 0; fi
+  if printf '%s\n' "$out" | grep -qx 'UPDATE_BASELINE=OK'; then assert b_hooks_confirm "哨兵回到單純的 OK" 0; else assert b_hooks_confirm "哨兵回到單純的 OK" 1; fi
+  if has_line '段現為空、原 baseline 非空'; then assert b_hooks_confirm "hooks 有值時不提示變空" 1; else assert b_hooks_confirm "hooks 有值時不提示變空" 0; fi
+  hooks_cfg 'model = "x"\n'   # hooks.state 整段消失：接受時要看得到「hooks 變成空的」
+  invoke_check update CODEX_STUB_PLUGINS=alpha
+  has_line '注意: hooks 段現為空、原 baseline 非空'; assert b_hooks_confirm "hooks 從有值變空時有提示" $?
+}
+t_b_hooks_carry_refused() {  # 沿用只限「唯一的問題是 hooks 無法判定」；其餘情況照舊拒絕，baseline 一個位元組都不動
+  refused_untouched() {  # <情境>
+    if [ "$rc" -eq 2 ] && has_line 'UPDATE_BASELINE=REFUSED'; then assert b_hooks_refuse "$1：REFUSED、exit 2" 0; else assert b_hooks_refuse "$1：REFUSED、exit 2（實際 ${rc}）" 1; fi
+    cmp -s "$bl" "$bl.keep"; assert b_hooks_refuse "$1：baseline 不動" $?
+  }
+  hooks_accepted; cp "$bl" "$bl.keep"
+  invoke_check update CODEX_STUB_PLUGINS=beta CODEX_STUB_CAP_FAIL=mcp; refused_untouched "另有 mcp 查詢失敗"
+  chmod 000 "$fake_home/.codex/config.toml"
+  invoke_check update CODEX_STUB_PLUGINS=beta; refused_untouched "config.toml 讀不到"
+  chmod 600 "$fake_home/.codex/config.toml"
+  invoke_check update CODEX_STUB_PLUGINS=beta CODEX_STUB_EXEC_EXIT=7
+  has_line 'UPDATE_BASELINE=NOT_APPLIED'; assert b_hooks_refuse "smoke 失敗：NOT_APPLIED" $?
+  cmp -s "$bl" "$bl.keep"; assert b_hooks_refuse "smoke 失敗：baseline 不動" $?
+  echo 'this is junk not a baseline' > "$bl"; cp "$bl" "$bl.keep"
+  invoke_check update CODEX_STUB_PLUGINS=beta; refused_untouched "baseline 壞檔（沒有可沿用的值）"
 }
 t_b_flag_incompat_cache_not_trusted() {  # 命中側對稱守衛：本次盤點旗標不相容 → 舊綠快取不採信
   setup; invoke_check force
@@ -390,8 +451,8 @@ invoke_broken() {  # invoke_broken <closed|epipe> <force|update|badarg> [ENV=V�
     badarg) barg="--no-such-flag" ;;
   esac
   case "$how" in
-    closed) out="$(env HOME="$fake_home" PATH="$stubs:$PATH" CODEX_STUB_LASTMSG=CODEX_OK "$@" bash "$script" $barg 2>&-)"; rc=$? ;;
-    epipe)  out="$(perl -e "$break_stderr_epipe" env HOME="$fake_home" PATH="$stubs:$PATH" CODEX_STUB_LASTMSG=CODEX_OK "$@" bash "$script" $barg)"; rc=$? ;;
+    closed) out="$(env -u CODEX_HOME HOME="$fake_home" PATH="$stubs:$PATH" CODEX_STUB_LASTMSG=CODEX_OK "$@" bash "$script" $barg 2>&-)"; rc=$? ;;
+    epipe)  out="$(perl -e "$break_stderr_epipe" env -u CODEX_HOME HOME="$fake_home" PATH="$stubs:$PATH" CODEX_STUB_LASTMSG=CODEX_OK "$@" bash "$script" $barg)"; rc=$? ;;
   esac
 }
 has_line() { printf '%s\n' "$out" | grep -qF -- "$1"; }
@@ -476,12 +537,12 @@ t_s_diag_after_sentinel() {  # stderr 正常時：診斷照樣印出，而且排
   if [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ]; then assert s_diag_order "NOT_APPLIED 哨兵在無 sentinel 診斷之前" 0; else assert s_diag_order "NOT_APPLIED 哨兵在無 sentinel 診斷之前（${a:-無}／${b:-無}）" 1; fi
   setup; invoke_check force
   has_line 'NO_BASELINE'; assert s_diag_order "stderr 正常時 NO_BASELINE 診斷仍印出" $?
-  setup; out="$(env HOME="$fake_home" PATH="$stubs:$PATH" bash "$script" --no-such-flag 2>&1)"; rc=$?
+  setup; out="$(env -u CODEX_HOME HOME="$fake_home" PATH="$stubs:$PATH" bash "$script" --no-such-flag 2>&1)"; rc=$?
   if [ "$rc" -eq 2 ]; then assert s_diag_order "stderr 正常時未知參數 exit 2" 0; else assert s_diag_order "stderr 正常時未知參數 exit 2（實際 ${rc}）" 1; fi
   has_line 'unknown arg: --no-such-flag'; assert s_diag_order "stderr 正常時未知參數診斷仍印出" $?
 }
 
-all_tests="t_happy_path t_offline_unknown t_fake_pass_rejected t_ansi_stripped t_h1_leading_warning t_h1_warning_has_version t_h1_no_version t_h5_multiline t_h5_blank_second_line t_h5_junk t_h5_prerelease_current t_h3_npm_hang t_h3_partial_stdout_discarded t_h3_print_then_fail t_h4_empty_cache_miss t_h4_oldformat_cache_miss t_h4_truncated_line_miss t_h4_future_mtime_miss t_h4_newformat_cache_hit t_h2_exact_ok t_h2_not_ok_rejected t_h2_refusal_rejected t_h2_no_flag_when_unsupported t_h4_missing_latest_field t_h4_missing_verdict_field t_h2_large_help_keeps_lastmsg t_h1_huge_banner_no_crash t_smoke_stderr_noise_no_crash t_b_no_autocreate_then_update t_b_no_drift t_b_drift_warns_no_rewrite t_b_update_baseline t_b_empty_ambiguous_unknown t_b_query_fail_unknown_update_refused t_b_list_hang_times_out t_b_remote_list_fail_not_trusted t_b_unparseable_blocks_update t_b_corrupt_baseline t_b_flag_missing_no_cache t_b_near_flag_not_matched t_b_version_empty_no_cache_hit t_b_cache_version_mismatch_miss t_b_probe_stderr_immune t_b_boilerplate_zero_is_empty t_b_mcp_drift_and_fail t_b_mcp_all_unknown_unparseable t_b_marketplace_identity_drift t_b_hooks_unparseable t_b_flag_incompat_cache_not_trusted t_s_harness_breaks_stderr t_s_bad_arg t_s_refused t_s_no_baseline t_s_corrupt_baseline t_s_smoke_fail t_s_smoke_no_sentinel t_s_diag_after_sentinel"
+all_tests="t_happy_path t_offline_unknown t_fake_pass_rejected t_ansi_stripped t_h1_leading_warning t_h1_warning_has_version t_h1_no_version t_h5_multiline t_h5_blank_second_line t_h5_junk t_h5_prerelease_current t_h3_npm_hang t_h3_partial_stdout_discarded t_h3_print_then_fail t_h4_empty_cache_miss t_h4_oldformat_cache_miss t_h4_truncated_line_miss t_h4_future_mtime_miss t_h4_newformat_cache_hit t_h2_exact_ok t_h2_not_ok_rejected t_h2_refusal_rejected t_h2_no_flag_when_unsupported t_h4_missing_latest_field t_h4_missing_verdict_field t_h2_large_help_keeps_lastmsg t_h1_huge_banner_no_crash t_smoke_stderr_noise_no_crash t_b_no_autocreate_then_update t_b_no_drift t_b_drift_warns_no_rewrite t_b_update_baseline t_b_empty_ambiguous_unknown t_b_query_fail_unknown_update_refused t_b_list_hang_times_out t_b_remote_list_fail_not_trusted t_b_unparseable_blocks_update t_b_corrupt_baseline t_b_flag_missing_no_cache t_b_near_flag_not_matched t_b_version_empty_no_cache_hit t_b_cache_version_mismatch_miss t_b_probe_stderr_immune t_b_boilerplate_zero_is_empty t_b_mcp_drift_and_fail t_b_mcp_all_unknown_unparseable t_b_marketplace_identity_drift t_b_hooks_unparseable t_b_hooks_carried t_b_hooks_carried_then_confirmed t_b_hooks_carry_refused t_b_flag_incompat_cache_not_trusted t_s_harness_breaks_stderr t_s_bad_arg t_s_refused t_s_no_baseline t_s_corrupt_baseline t_s_smoke_fail t_s_smoke_no_sentinel t_s_diag_after_sentinel"
 # 清單自檢（2026-10-18，CODEX-CHECK-SH-STDERR 實作時抓到）：清單裡兩個名字黏在一起時（少一個空白），
 # 那一項只會印「command not found」、不計入 TOTAL，兩個既有測試就被靜默跳過。
 # 規則：清單裡每個名字都必須是已定義的函式，每個已定義的 t_* 函式也都必須在清單裡；不一致就停（exit 2）。
