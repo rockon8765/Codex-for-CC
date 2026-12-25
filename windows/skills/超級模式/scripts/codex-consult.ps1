@@ -572,7 +572,7 @@ if ($code -eq 0) {
     }
     $verdictNote = ($v.Out.Trim() -split '\s+')[-1]
     if ($verdictNote -ceq 'BLOCK') {
-      Write-Output ("consult OK -- credential written, but Codex 裁決為 BLOCK：依 §3.5 不得執行原動作，先向使用者回報。transcript: $log" + $rootNote)
+      Write-Output ("consult OK -- credential written, but Codex 裁決為 BLOCK：被否決的動作與依賴它的後續動作不得執行，先向使用者回報；哪些可以繼續、何時重問見 orchestration §3.5。transcript: $log" + $rootNote)
     } else {
       Write-Output ("consult OK -- credential written; transcript: $log" + $rootNote)
     }

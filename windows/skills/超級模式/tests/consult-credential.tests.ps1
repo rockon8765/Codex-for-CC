@@ -97,6 +97,7 @@ try {
   # ⚠️ 不可只 match 'BLOCK'：假 codex 的 stdout 本身就含 "BLOCK: 不要做" 並被 echo 出來，
   #    就算把 caller 的警告整段刪掉這條也還是綠的（2026-08-18 設計審查指出＝假綠）。
   Check "2c BLOCK → caller 明說「裁決為 BLOCK」" ($r.Out -match '裁決為 BLOCK') ("out=" + $r.Out)
+  Check "2d BLOCK → 訊息講明範圍與規則位置" ($r.Out -match '裁決為 BLOCK.*依賴它的後續動作.*orchestration §3\.5') ("out=" + $r.Out)
 
   Write-Output "`n§3 不合格回覆 → 43 且不鑄造，且**不動既有憑證**"
   # 先放一個既有憑證，內容與 mtime 都記下來

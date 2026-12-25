@@ -118,7 +118,7 @@ SKILL.md 的 §2 / §3 / §3.5 / §5、收尾與失敗處理的詳細範本與�
 - consult 的耗時依 Codex 端模型與 effort 而定；`ultra` 下通常超過 6 分鐘的前景 timeout，所以預期會轉背景。「一律背景跑」是未裁決的提案（backlog E13），目前不採用。
 
 ### 派工前置 — 確認 Codex 版本與能力面
-跑 `scripts/codex-check.ps1`：比對 `codex --version` 與 `npm view @openai/codex version`、印出 UP-TO-DATE / BEHIND / AHEAD / CURRENT / UNKNOWN 判定、做 read-only smoke test，並把能力面（外掛/MCP/features/hooks/依賴旗標）與 `~/.claude/.codex-check-baseline` 做機器 diff、漂移時醒目警示。外掛清單要連線抓完整的遠端目錄，Codex 自己的目錄快取（3 小時）過期時約 2 到 3 分鐘，時限 240 秒；MCP 與 features 各 60 秒。逾時或遠端目錄抓不到都標成「查詢失敗」並繼續往下跑，多半是連線問題，稍後重跑即可。**24 小時內查過會略過 smoke、直接回上次結果**（能力面盤點仍每次都跑；存 `~/.claude/.codex-check-last`；版本變更自動作廢），`-Force` 強制重查。**BEHIND＝中性情報、不是更新指令**：新版可能造成參數/外掛/行為漂移，要不要更新由使用者決定（更新 global 工具屬系統變更，**先問使用者**）：`npm install -g @openai/codex@latest`（保持 `C:\npm` prefix，避開 MAX_PATH 坑）。**更新後必重跑 `codex-check.ps1 -Force`**、檢視漂移警示，確認符合預期再以 `-UpdateBaseline` 接受（唯一更新途徑；等 smoke 通過才落檔，結果看輸出行 `UPDATE_BASELINE=OK / REFUSED / NOT_APPLIED`——被拒回 exit 2，但 smoke 失敗 passthrough 也可能是 2，勿只看 exit code）。壞了就 `npm install -g @openai/codex@<舊版>` 釘回去。
+跑 `scripts/codex-check.ps1`：比對 `codex --version` 與 `npm view @openai/codex version`、印出 UP-TO-DATE / BEHIND / AHEAD / CURRENT / UNKNOWN 判定、做 read-only smoke test，並把能力面（外掛/MCP/features/hooks/依賴旗標）與 `~/.claude/.codex-check-baseline` 做機器 diff、漂移時醒目警示。外掛清單要連線抓完整的遠端目錄，Codex 自己的目錄快取（3 小時）過期時約 2 到 4 分鐘（2026-12-24 macOS 實測約 220 秒），時限 240 秒；MCP 與 features 各 60 秒。逾時或遠端目錄抓不到都標成「查詢失敗」並繼續往下跑。遠端目錄抓不到多半是連線問題，稍後重跑即可；逾時則是清單太大或網路太慢，中止時不留快取，照原樣重跑多半一樣：設環境變數 `CODEX_CHECK_LIST_TIMEOUT_SEC`（1 到 9999 秒，會同時換掉外掛與 MCP／features 兩個時限）調高後再跑，例如 `$env:CODEX_CHECK_LIST_TIMEOUT_SEC = '500'; & <路徑>\codex-check.ps1`，工具的前景 `timeout` 也要跟著調高（上限 600000ms），更久就用背景跑。超級模式開著時，前面加了賦值就不走免憑證放行，要先有憑證。**24 小時內查過會略過 smoke、直接回上次結果**（能力面盤點仍每次都跑；存 `~/.claude/.codex-check-last`；版本變更自動作廢），`-Force` 強制重查。**BEHIND＝中性情報、不是更新指令**：新版可能造成參數/外掛/行為漂移，要不要更新由使用者決定（更新 global 工具屬系統變更，**先問使用者**）：`npm install -g @openai/codex@latest`（保持 `C:\npm` prefix，避開 MAX_PATH 坑）。**更新後必重跑 `codex-check.ps1 -Force`**、檢視漂移警示，確認符合預期再以 `-UpdateBaseline` 接受（唯一更新途徑；等 smoke 通過才落檔，結果看輸出行 `UPDATE_BASELINE=OK / REFUSED / NOT_APPLIED`——被拒回 exit 2，但 smoke 失敗 passthrough 也可能是 2，勿只看 exit code）。壞了就 `npm install -g @openai/codex@<舊版>` 釘回去。
 
 ## §3.5 advice-gate 諮詢簡報範本
 
@@ -126,15 +126,18 @@ SKILL.md 的 §2 / §3 / §3.5 / §5、收尾與失敗處理的詳細範本與�
 
 ```
 你是對抗式第二審查者，不是執行者。請挑戰我的假設。
+這次諮詢只查證、不動手：不得執行未經授權的外部操作（例如寄信、封存或改標信件、建立或修改文件／頁面／行事曆／自動化），工具不要求核准也一樣。
 - 里程碑目標：<這個里程碑要交付什麼>
 - 現況 / 數據：<關鍵事實>
-- 待決問題（批次）：
-  1. <問題一：候選方案 A / B、我的初判與理由>
-  2. <問題二：…>
-  3. <風險 / 審查重點：…>
-請：逐題指出我漏掉或高估的點、各給單一排序建議、明說你和我哪裡不同。
+- 待執行動作（逐項裁決）：
+  A1. <動作與範圍、我的初判與理由>
+  A2. <動作與範圍；依賴 A1>
+- 一般討論題（給意見就好，不算裁決）：
+  Q1. <候選方案 A / B、我的初判與理由>
+  Q2. <風險 / 審查重點：…>
+請：(1) 每個待執行動作各標 `ALLOW` 或 `BLOCK`；標 `BLOCK` 的要寫解除條件（我能自行核實的具體條件，寫不出來就寫「須重問」），並列出依賴它、因此也不能做的動作。(2) 逐題指出我漏掉或高估的點、各給單一排序建議、明說你和我哪裡不同。
 反方規則：(a) 攻擊面優先——往「昂貴失敗」找：資料遺失、權限/認證、競態、rollback 不可行、空狀態、版本/介面漂移；不挑 style。(b) 每個 finding 必答四問：什麼會壞？為何此路徑脆弱？影響多大？具體怎麼改？(c) 校準——一個強 finding 勝過多個弱的；判斷安全就直說，不准硬湊反對。(d) 事實紀律——推論要標注「推論」；勿把我方敘述當已驗證證據，以 repo 現況為準。
-你的最終回覆第一行必須是 `ALLOW: <20 字內理由>` 或 `BLOCK: <20 字內理由>`，之前不得有任何字元。第二行起照上面的要求逐題寫出分析，不要只回一行。
+你的最終回覆第一行必須是 `ALLOW: <20 字內理由>` 或 `BLOCK: <20 字內理由>`，之前不得有任何字元。這一行是整體摘要：任何一個待執行動作是 `BLOCK`，第一行就寫 `BLOCK`；沒有待執行動作時，針對整體方向裁決。第二行起照上面的要求逐題寫出分析，不要只回一行。
 ```
 
 簡報**一律用 Write 工具寫進 scratchpad**，理由有三，都是實際會被擋的路徑：
@@ -144,7 +147,7 @@ SKILL.md 的 §2 / §3 / §3.5 / §5、收尾與失敗處理的詳細範本與�
 
 **諮詢權限界線**（維護來源在這裡，SKILL §3.5 只留摘要；追蹤項是 backlog `EXECPOLICY-ALLOW-INHERIT` 與 `CONNECTOR-EXPOSURE`）：consult 設定了 `--sandbox read-only --ephemeral`，但這不代表整體唯讀，也不代表只存取你給的證據。
 - **sandbox 只約束受沙箱保護的指令**：使用者 execpolicy `.rules` 裡命中 `decision="allow"` 的指令會在沙箱外執行（機制見下一段）。
-- **不能由 `--sandbox read-only` 推論 MCP／apps／hooks 的外部副作用受到同樣限制**：consult 與一般 `codex exec` 一樣，會載入使用者 `~/.codex/config.toml` 的 MCP server 與帳號 app（connector），工具核准不受 `--sandbox read-only` 影響。預設 `auto` 下標為唯讀（`readOnlyHint: true`）的 MCP／帳號 app 工具，以及使用者設為 `approval_mode = "approve"` 或在互動版按過「永遠允許」而持久化核准的工具，都可免核准執行；後者可能包含會改變狀態的操作（例如在瀏覽器執行任意程式碼）。其餘需核准的工具在審核者為預設 `user` 時會被拒。
+- **不能由 `--sandbox read-only` 推論 MCP／apps／hooks 的外部副作用受到同樣限制**：consult 與一般 `codex exec` 一樣，會載入使用者 `~/.codex/config.toml` 的 MCP server 與帳號 app（connector），工具核准不受 `--sandbox read-only` 影響。下列工具可免核准執行（讀碼推論，未 live 驗證）：① 預設 `auto` 下標為唯讀（`readOnlyHint: true`）的 MCP／帳號 app 工具；② 預設 `auto` 下同時標 `destructiveHint: false` 與 `openWorldHint: false` 的工具（Codex 0.180.0），其中有會改變狀態的操作，例如封存 Gmail、在 Notion 建頁；③ 使用者設為 `approval_mode = "approve"` 或在互動版按過「永遠允許」而持久化核准的工具，也可能改變狀態（例如在瀏覽器執行任意程式碼）。`gmail.send_email` 標為 `openWorldHint: true`，不屬於②，`auto` 下仍需核准。所以簡報範本固定寫明不得執行未經授權的外部操作；要不要停用個別 app 由使用者決定。其餘需核准的工具在審核者為預設 `user` 時會被拒。
 - **approval 跟隨使用者的 Codex 設定**：`codex exec` 採用設定的 approval，不強制 `never`，wrapper 也不覆寫核准政策（只固定審核者，見下一條）。Windows 維護機（`config.toml` 沒有 `approval_policy` 行）的有效值是 `on-request`：banner 印 `approval: on-request`，stderr 帶一則 human-approval 警告，需要人類審核的請求立即被拒。
 - **諮詢與派工都固定人工審核**：Codex 0.180.0 起，`workspace-write` 沒指定審核者時預設改成自動審查，可能核准 worker 在沙箱外執行（2026-12-23 Windows 實測：檔案寫到 `-Dir` 之外）。`codex-exec.ps1` 與 `codex-consult.ps1` 因此固定帶 `-c approvals_reviewer=user`，這類請求仍立即被拒；繞過腳本直接跑 `codex exec` 就沒有這層保護。它管不到既有的例外：execpolicy `allow`、Codex 的 PermissionRequest hook，以及 MCP／app 自己的核准設定仍可放行。
 - 所以 consult 不只可讀 repo，實際能力取決於使用者的 Codex 設定，skill 本身不限制這些工具。驗收時實測過帳號 connector MCP 會註冊、工具目錄含寫入操作（checkout 的 `docs/ACCEPTANCE-capability-boundary-2026-09-14.md`）；認證後能否實際呼叫、敏感讀取與外部寫入仍未驗，上述核准行為依讀碼、未 live 驗證。
@@ -152,7 +155,11 @@ SKILL.md 的 §2 / §3 / §3.5 / §5、收尾與失敗處理的詳細範本與�
 execpolicy 的 `prefix_rule` 是 **argv 前綴比對**——允許的前綴後面附加任意參數仍判 `allow`，前綴本身不同才不命中（`codex execpolicy check` 本機 0.162.1 實測）。所以一條 allow 的實際放行面是「以該前綴開頭的所有指令」，不是字面上那一條；consult 命中它就在沙箱外執行（macOS live 證實；Windows 為讀碼確認、未 live 重現）。要判斷某條指令會不會被放行，用 `codex execpolicy check --resolve-host-executables --rules <rules 檔> <argv…>`——它是純評估器，不會執行該指令。**旗標別省**：runtime 會開啟主機可執行檔解析（Codex 0.162.1 讀碼），以路徑或帶副檔名呼叫的程式（含 `.\python.cmd`、裸名 `python.cmd`）會去掉可執行副檔名（不分大小寫；`.exe`／`.cmd`／`.bat`／`.com`，`.ps1` 不算）後依檔名回退比對——例如 allow `python --version` 時，`<任意路徑>\python.cmd --version` 也判 `allow`，repo 內若有同名腳本就會在沙箱外執行；rules 若以 `host_executable(name="python", paths=[…])` 限定路徑，清單外的路徑就不經回退命中；但**裸名 `python` 仍直接比對第一個 token、不檢查清單**，所以它收窄不了裸名規則——要保留沙箱外版本查詢，改用工作區無法改寫的完整路徑規則。不加旗標時同一指令顯示不命中，會低估放行面（評估器本機實測；runtime 未 live 驗證）。
 
 **首行裁決是鑄證契約**（維護來源在這裡，SKILL §3.5 只留摘要）：超級模式的每一次里程碑諮詢（不只是不可逆動作前那次）都會鑄造憑證，而鑄證判準（Windows／macOS 共用的 `lib/consult-answer.js`）要求回覆第一行符合 `^(ALLOW|BLOCK)\s*:`——大小寫敏感，動詞與冒號之間允許空白，例如 `ALLOW :` 也算（以實作為準）。codex 進程 exit 0 但回覆空白、過短或首行不是裁決格式時，`codex-consult.ps1` 以 exit 43 結束、不鑄造憑證（既有憑證不動），整趟諮詢白跑；所以上面的範本固定含那一句。範本同時要求第二行起寫出分析：首行理由限 20 字內，只回那一行達不到判準的長度門檻（整份回覆至少 40 個字母或數字），同樣是 exit 43。
-- 這道檢查只擋「沒取得足量且形式合格的輸出」：不保證諮詢真的發生過（真諮詢也可能只回短答），不判斷答得對不對，也不強制「BLOCK 就不做」。憑證是諮詢收據、不是動作授權：gate hook 只看憑證的 mtime 與 repo 綁定、不讀裁決，所以 `BLOCK:` 一樣會鑄造憑證並解鎖 20 分鐘。不可逆動作（commit／push／deploy／刪除）前的諮詢回 `BLOCK` 就不做並回報使用者，這條只靠 orchestrator 遵守（SKILL 核心規則第 2 條）。
+- 這道檢查只擋「沒取得足量且形式合格的輸出」：不保證諮詢真的發生過（真諮詢也可能只回短答），不判斷答得對不對，也不強制 SKILL 核心規則第 2 條。憑證是諮詢收據、不是動作授權：gate hook 只看憑證的 mtime 與 repo 綁定、不讀裁決，所以 `BLOCK:` 一樣會鑄造憑證並解鎖 20 分鐘。收到 `BLOCK` 怎麼做只靠 orchestrator 遵守，見下一條。
+- **收到 `BLOCK` 怎麼辦**（SKILL 核心規則第 2 條的完整版）：
+  1. 批次諮詢時，明列每個待執行動作。`BLOCK` 涵蓋被否決的動作及依賴它的後續動作。其他明確獲准、可獨立執行且已有使用者授權的工作可以繼續。未獲回答的重大動作不得自行視為 `ALLOW`。
+  2. 收到 `BLOCK` 時先回報。若裁決已明列可自行核實的解除條件，完成並記錄驗證後可繼續。其餘情況只針對修正後的爭議動作重問一次，仍有爭議就交由使用者裁決。
+  3. Claude 可以反駁、調和及提出替代方案，但不得自行推翻仍有效的 `BLOCK`。
 - 兩個模式有各自的門檻：討論模式（`-NoCredential`）只要求非空，不套字數與裁決門檻；`-SchemaFile` 模式只要求原始輸出是 strict JSON——合法的短 JSON（例如 `{"ok":true}`）會直接通過並鑄證，不驗首行裁決、不驗 40 字，也不驗真的符合那份 schema。這兩種模式的簡報可省略首行裁決那一句。
 - 找不到 node 或判準模組時 fail-closed（exit 45、不鑄造）：驗不了就不當成驗過。
 
@@ -167,7 +174,7 @@ execpolicy 的 `prefix_rule` 是 **argv 前綴比對**——允許的前綴後�
   - 旗標與憑證各為全機單一檔，兩個 session 都開超級模式時會互相覆寫（backlog `GATE-SCOPE-SHARED-STATE`）。
 - **攔截面**（工具名必須同時出現在 settings.json 的 PreToolUse matcher，否則 hook 根本不會被叫起；`tests/matcher-contract.test.js` 把兩邊釘在一起）：
   - **檔案工具**：Edit／Write／MultiEdit／NotebookEdit。
-  - **Bash 與 PowerShell**：唯讀白名單自動放行（git status／log／diff、ls／cat／rg／grep／`sed -n`、`Get-*` 等查詢 cmdlet、npm test／pytest 等），其餘 default-deny。命令替換（`$(...)`、反引號）與寫檔重導向不算唯讀；只有目標完整等於 `/dev/null`、`nul`、`$null` 的重導向與 `2>&1` 算丟棄輸出。`&&`、`||`、`;`、`|`、背景 `&` 與換行只當分段符，每段都命中白名單才放行；PowerShell 腳本區塊 `{` 後面的第一個指令也要命中，所以 `ForEach-Object { rm $_ }`、`Measure-Command {…}` 要憑證。執行括號算出來的程式（`& (Join-Path …)`）、`gh api` 帶欄位或 `--input` 而沒明寫 GET、graphql mutation 也要憑證。破壞性與收尾字樣的檢查排在白名單之前：`grep "git push" x.log` 這類字面含這些字樣的指令，實際唯讀也要憑證，放行後還會消耗憑證（已知誤擋）。
+  - **Bash 與 PowerShell**：唯讀白名單自動放行（git status／log／diff、ls／cat／rg／grep／`sed -n`、`Get-*` 等查詢 cmdlet、npm test／pytest／`python3 -m unittest` 等），其餘 default-deny。指令前面有 `NAME=值` 賦值就不算唯讀；`env NAME=值 <指令>` 看後面的指令。命令替換（`$(...)`、反引號）與寫檔重導向不算唯讀；只有目標完整等於 `/dev/null`、`nul`、`$null` 的重導向與 `2>&1` 算丟棄輸出。`&&`、`||`、`;`、`|`、背景 `&` 與換行只當分段符，每段都命中白名單才放行；PowerShell 腳本區塊 `{` 後面的第一個指令也要命中，所以 `ForEach-Object { rm $_ }`、`Measure-Command {…}` 要憑證。執行括號算出來的程式（`& (Join-Path …)`）、`gh api` 帶欄位或 `--input` 而沒明寫 GET、graphql mutation 也要憑證。破壞性與收尾字樣的檢查排在白名單之前：`grep "git push" x.log` 這類字面含這些字樣的指令，實際唯讀也要憑證，放行後還會消耗憑證（已知誤擋）。
   - **唯讀 runner**（pytest／npm／node／python…）的指令文字若字面含 `os.tmpdir()` 或 `~/.claude` 展開後的絕對路徑（字面 `/tmp`、`~/.claude` 不算），仍要憑證，用來堵「先寫 conftest.py 到豁免區再 pytest 它」；Bash 與 PowerShell 同一套判準。它只做字面子字串比對：變數與 `~`、8.3 短名與 junction 這類別名寫法、cwd 都看不到，所以 `pytest $env:TEMP\x`、`cd $env:TEMP; pytest` 會放行。這些是已知缺口（backlog `GATE-RUNNER-LITERAL-MATCH`），不是可用的寫法。帶 `-Scope` 時，cwd 在 scope 外的唯讀指令走範圍捷徑免憑證，但這道檢查排在捷徑之前，碰到上述路徑的唯讀 runner 仍要憑證；只有「範圍」那條不管的 scope 外 session 不經這道檢查。
   - **MCP 工具**：名稱含寫入／外發字樣（create／update／delete／submit／send／click／type／trigger…）的攔，未知工具也 default-deny，只有明確唯讀字樣或 benign 白名單放行。被攔的 MCP 工具不是有憑證就放行：production 的 path-bound policy 是空的，只有 hook 內 `MCP_PATHLESS_ALLOW` 列名的工具在憑證窗內放行，其餘寫入／已知副作用（讀名誤導）／未知 MCP 工具即使有憑證也直接拒（怎麼處理見復原表第 6 列）。桌面 app 的純 UI 工具 `mcp__ccd_turn__update_plan`、`mcp__ccd_turn__wrap_up` 以完整名稱精確放行，任何模式都不擋。
   - **外發／排程／worktree 內建工具**：RemoteTrigger、PushNotification、CronCreate、CronDelete、Artifact、ScheduleWakeup、EnterWorktree、ExitWorktree。
@@ -193,14 +200,15 @@ execpolicy 的 `prefix_rule` 是 **argv 前綴比對**——允許的前綴後�
 
 | # | 症狀 | 原因 | 怎麼做 |
 |---|---|---|---|
-| 1 | 「需要 20 分鐘內的諮詢憑證」 | 還沒諮詢、憑證滿 20 分鐘，或上一個收尾動作（commit／push／merge／publish／deploy、`Artifact`）把剩餘有效期縮短為最多 3 分鐘 | 這是正常流程：把待決問題寫成簡報（Write 工具、scratchpad），跑一次 `codex-consult.ps1`；回 `BLOCK` 就不做。長派工之後的回寫、同里程碑的下一步都可能再遇到一次 |
-| 2 | 「現有諮詢憑證的範圍是另一個專案」 | 憑證的 `repo` 沒涵蓋這個動作比對的路徑 | 先分清三個路徑：shell／Monitor 比 **session cwd**；檔案工具比 **`file_path`**；腳本的 **`-Dir`** 只決定 Codex 在哪裡跑與憑證綁哪裡。用同時涵蓋 cwd 與目標檔的 `-Dir`（與 `-Scope` 同一根）重新諮詢；`-Dir` 寫專案根的絕對路徑，不用 `.`、8.3 短名或 junction 別名。訊息若寫「請用該專案的憑證」（scope 外 session 的指令提到 scope），照它列的專案根諮詢，不要為目前目錄另鑄憑證。姊妹目錄、worktree、cwd 在專案上層的組合見上面「憑證」 |
+| 1 | 「需要 20 分鐘內的諮詢憑證」 | 還沒諮詢、憑證滿 20 分鐘，或上一個收尾動作（commit／push／merge／publish／deploy、`Artifact`）把剩餘有效期縮短為最多 3 分鐘 | 先看訊息的「觸發的是…」：其實是唯讀指令就照第 9 列，不必諮詢。其餘是正常流程：把待決問題寫成簡報（Write 工具、scratchpad），跑一次 `codex-consult.ps1`；回 `BLOCK` 照上面「收到 `BLOCK` 怎麼辦」。長派工之後的回寫、同里程碑的下一步都可能再遇到一次 |
+| 2 | 「現有諮詢憑證的範圍是另一個專案」 | 憑證的 `repo` 沒涵蓋這個動作比對的路徑 | 訊息若寫「先單獨跑一次 cd …」，照做再重試，不必重新諮詢：前一條 `cd` 把 session cwd 帶到專案外了；`cd <專案根> && git commit` 寫在同一條沒有用，gate 比的是執行前的 cwd。沒有這句時，先分清三個路徑：shell／Monitor 比 **session cwd**；檔案工具比 **`file_path`**；腳本的 **`-Dir`** 只決定 Codex 在哪裡跑與憑證綁哪裡。用同時涵蓋 cwd 與目標檔的 `-Dir`（與 `-Scope` 同一根）重新諮詢；`-Dir` 寫專案根的絕對路徑，不用 `.`、8.3 短名或 junction 別名。訊息若寫「請用該專案的憑證」（scope 外 session 的指令提到 scope），照它列的專案根諮詢，不要為目前目錄另鑄憑證。姊妹目錄、worktree、cwd 在專案上層的組合見上面「憑證」 |
 | 3 | 「被擋的是腳本後面接的東西」；或諮詢指令照訊息再諮詢還是被擋 | 諮詢／查版／開關腳本前面或後面換行接了別的指令（註解行也算），或參數（含 `-Dir` 路徑）含 `&`、`;`、`\|`、`<`、`>`、反引號或 `$(`（這些在引號內也算），或引號外的括號，或 `git push`、`tee`、`Remove-Item` 這類指令字樣（檔名也算） | 不必為此先諮詢：把腳本單獨成一條指令重跑（簡報用 `-PromptFile`，檔名含指令字樣就換個名字），後面只接得了 `2>&1`、`\| Out-String`、`\| Select-Object -Last N`、`; "EXIT=$LASTEXITCODE"`（不要用 `-First`，會在鑄證前截斷腳本）。專案路徑含 `&`、`;`、反引號或 `$(`：先用 `Get-Location` 確認 PowerShell 工具目前位置就是預定專案根，再用 `-Dir $PWD.ProviderPath`（其餘參數也不能含這些字元），`codex-exec.ps1` 同樣寫法。路徑含 `%`、`!`、`^` 時腳本自己會拒絕（`Assert-CmdSafePath`，不鑄證），無法脫困，回報使用者。不要用 `-Dir .`：`.` 會原樣寫進憑證，對任何帶路徑的動作都比對不過，還會蓋掉原本可用的憑證 |
 | 4 | 「檔案寫入(可疑路徑)」；有憑證時又說成「另一個專案」 | `file_path` 含 `.`／`..` 段、段尾點或空白、磁碟機冒號以外的 `:`（ADS）、`\\?\`／`\\.\` 裝置前綴，或不是完全限定的絕對路徑（相對、`C:foo`、`\foo`）。這類路徑有憑證也拒 | 重複諮詢解不了。改用不含這些形式的完整絕對路徑重試，再照新的拒絕訊息做 |
 | 5 | 路徑無法正規化而被擋 | lstat／realpath 出錯（例如懸空 junction）、磁碟機不存在，或 `~/.claude` 本身無法正規化；這時跳過所有豁免，憑證的 `repo` 還須涵蓋原始路徑 | 個別路徑出錯：改寫到能正規化的路徑。原始路徑在本專案 `repo` 底下時，本專案憑證照常放行。在專案外（scratchpad、`~/.claude`）時，不要照「另一個專案」訊息改用別的 `-Dir` 諮詢：用本專案 `-Dir` 拿到的憑證範圍一樣、照樣被拒，改用涵蓋該路徑的 `-Dir` 又會蓋掉本專案憑證。`~/.claude` 本身無法正規化：沒有憑證就連 scratchpad 的諮詢簡報也寫不進去，直接回報使用者，經同意再跑 `super-mode.ps1 -Off` |
-| 6 | MCP 工具有憑證仍被拒 | 不在 `MCP_PATHLESS_ALLOW` 的寫入／已知副作用／未知 MCP 工具一律拒 | 停止重試，回報使用者。拒絕訊息提到「關超級模式或把工具加進白名單」是在說明選項，不是授權；要不要做由使用者決定 |
+| 6 | MCP 工具被拒，訊息說有憑證也一樣 | 不在 `MCP_PATHLESS_ALLOW` 的寫入／已知副作用／未知 MCP 工具一律拒 | 不必諮詢：停止重試，回報使用者。拒絕訊息提到「關閉超級模式或把工具加進白名單」是在說明選項，不是授權；要不要做由使用者決定 |
 | 7 | 剛諮詢過卻被擋，或 gate 突然不見 | 旗標與憑證各為全機單一檔：別的 session 的諮詢會覆蓋憑證，別的 session 的 `-On`／`-Off` 會覆蓋或清掉旗標；旗標滿 8 小時（從 `-On` 起算）自動解除，沒有提示 | 跑不帶參數的 `super-mode.ps1` 查狀態。OFF → 一般磁碟機專案重跑 `super-mode.ps1 -On -Scope <專案根>`，WSL／UNC 專案省略 `-Scope`（腳本拒收 UNC scope），確認顯示 ON 與預期範圍後再諮詢。ON 但 scope 已被別的 session 改成其他專案 → 先告知使用者，單純重新諮詢恢復不了原本的 scope。憑證被覆蓋 → 重新諮詢。有別的 session 同時在用超級模式時，先告知使用者 |
 | 8 | 子代理被擋 | 四則拒絕訊息裡，只有「需要 20 分鐘內諮詢憑證」與「被擋的是腳本後面接的東西」兩則會提醒子代理停手 | 撞到任何一則都回報主線就停手；不自行諮詢、派工、關模式或改白名單 |
+| 9 | 唯讀查看或跑測試卻被要求諮詢（唯讀被誤擋） | gate 只看字面：引號裡的 `\|`、`;`、`&` 照樣切段，`>` 照樣算寫檔，`git push`、`tee` 這類字樣也算；指令前面的 `NAME=值` 賦值，以及不在白名單的測試指令（`make test`、`uv run …`、`npx jest`）都要憑證 | 訊息的「觸發的是…」會指出是哪一段或哪個字樣。確定只是唯讀查看就不必諮詢：改用 Read 工具，或拿掉引號內的那些字元與字樣，例如 `grep -E 'a\|b' f` 拆成 `grep -e a -e b f`。測試指令前面的賦值可以拿掉，在 Bash 工具也可以寫成 `env NAME=值 pytest …`。不在白名單的測試指令要先有憑證：諮詢後先跑完測試，再決定要不要 commit |
 
 **先天限制（設計上，別誤以為滴水不漏）：**
 - Bash／PowerShell 動作分類是**啟發式**（curated 清單）；做窄會漏、做寬會煩，按需自行增修。

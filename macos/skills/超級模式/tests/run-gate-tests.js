@@ -106,6 +106,10 @@ for (const tc of cases) {
         });
       }
     }
+    // 不該出現的字樣（秘密值、會把人帶錯的步驟）；失敗時不印整段訊息，免得把它要擋的值又印出來
+    if (tc.expectReasonExcludes && String((res && res.reason) || "").includes(tc.expectReasonExcludes)) {
+      failures.push({ name: tc.name, expect: "reason 不含指定字樣", got: "含有", reason: "reason 出現不該有的字樣" });
+    }
 
     // 憑證消耗檢查：收尾/發佈動作放行後 demoteToken() 會把 token mtime 推到「只剩 GRACE_MS(3 分鐘)」，
     // 即 age ≈ 17 分鐘。用 15 分鐘當門檻分辨「有無被消耗」；上限 20 分鐘抓「降過頭、餘裕沒了」。
