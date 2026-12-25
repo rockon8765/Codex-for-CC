@@ -185,11 +185,28 @@ function Get-FileScan([string]$root, $skip, [int]$max) {
   return @{ Files = $files; Skipped = $skipped }
 }
 
+# ⚠️ 以下的 git 在 Codex 沙箱外、以使用者的權限執行，而 worker 寫得到工作目錄：不得讓 git 讀 worker 能改的設定（filter.*.clean 會執行任意指令）。
+#   - status 帶 --ignore-submodules=dirty：只比 submodule 指到哪個 commit，不進去跑 status；它的 .git 是 worker 換得掉的。
+#   - 收工後先確認 git 目錄還是派工前那一個，才跑 status（見 Get-DirState）：-Dir 是 repo 的子目錄時，worker 可以在裡面 git init。
+# rev-parse 與 ls-files 不套用 filter。
+function Get-GitDirPath([string]$git, [string]$cwd) {
+  $r = Invoke-Bounded $git 'rev-parse --absolute-git-dir' $cwd $BASE_GIT_SEC
+  if ($r.Code -ne 0) { throw ('git rev-parse 退出碼 ' + $r.Code) }
+  return $r.Out.Trim()
+}
+# 索引裡的 submodule（mode 160000）。沒有變動的不會出現在 status 裡，要從索引找，才能列進「沒比對到」。
+function Get-SubmodulePaths([string]$git, [string]$top) {
+  $r = Invoke-Bounded $git '--no-optional-locks -c core.fsmonitor=false ls-files -s -z' $top $BASE_GIT_SEC
+  if ($r.Code -ne 0) { throw ('git ls-files 退出碼 ' + $r.Code) }
+  foreach ($l in $r.Out.Split([char]0)) {
+    if ($l.StartsWith('160000 ', [StringComparison]::Ordinal)) { $l.Substring($l.IndexOf([char]9) + 1) }
+  }
+}
 # git 的 HEAD 與 status。逐檔列出未追蹤的檔；--no-optional-locks 不改 index，關掉 fsmonitor 免得另起常駐程序。
 function Get-GitScan([string]$git, [string]$cwd, [string]$top) {
   $pre = '--no-optional-locks -c core.fsmonitor=false '
   $h = Invoke-Bounded $git ($pre + 'rev-parse --verify -q HEAD') $cwd $BASE_GIT_SEC
-  $st = Invoke-Bounded $git ($pre + 'status --porcelain -z --untracked-files=all') $cwd $BASE_GIT_SEC
+  $st = Invoke-Bounded $git ($pre + 'status --porcelain -z --untracked-files=all --ignore-submodules=dirty') $cwd $BASE_GIT_SEC
   if ($st.Code -ne 0) { throw ('git status 退出碼 ' + $st.Code) }
   $files = New-Object 'System.Collections.Generic.Dictionary[string,object]' ([StringComparer]::OrdinalIgnoreCase)
   $parts = $st.Out.Split([char]0)
@@ -208,8 +225,11 @@ function Get-GitScan([string]$git, [string]$cwd, [string]$top) {
 function Get-DirState([string]$cwd, $before) {
   if ($before) {
     if ($before.Mode -eq 'git') {
+      if (-not [string]::Equals((Get-GitDirPath $before.Git $cwd), $before.GitDir, [StringComparison]::Ordinal)) {
+        throw '工作目錄的 git 目錄換了，可能是 worker 在裡面 git init；為了安全沒有對它跑 git status'
+      }
       $s = Get-GitScan $before.Git $cwd $before.Root
-      return @{ Mode = 'git'; Root = $before.Root; Files = $s.Files; Head = $s.Head; Skipped = $null }
+      return @{ Mode = 'git'; Root = $before.Root; Files = $s.Files; Head = $s.Head; Skipped = $null; Subs = @(Get-SubmodulePaths $before.Git $before.Root) }
     }
     $s = Get-FileScan $cwd $before.Skipped ($before.Files.Count + $BASE_MAX_FILES)
     return @{ Mode = 'files'; Root = $cwd; Files = $s.Files; Head = ''; Skipped = $s.Skipped }
@@ -227,7 +247,7 @@ function Get-DirState([string]$cwd, $before) {
         elseif ($top.Code -eq 0 -and $top.Out.Trim()) {
           $rootPath = $top.Out.Trim().Replace('/', '\')
           $s = Get-GitScan $git.Source $cwd $rootPath
-          $state = @{ Mode = 'git'; Root = $rootPath; Files = $s.Files; Head = $s.Head; Skipped = $null; Git = $git.Source }
+          $state = @{ Mode = 'git'; Root = $rootPath; Files = $s.Files; Head = $s.Head; Skipped = $null; Git = $git.Source; GitDir = (Get-GitDirPath $git.Source $cwd) }
         }
       }
       catch { $state = $null }
@@ -296,8 +316,8 @@ function Compare-DirState($b, $a) {
   if ($b.Head -ne $a.Head) { $n.Other++; $lines.Insert(0, 'HEAD 改變  ' + $b.Head + ' → ' + $a.Head) }
   if ($b.Mode -eq 'git') {
     $notes.Add('.gitignore 忽略的檔')
-    # 巢狀 repo／submodule 在 status 裡是一個資料夾，只看得到狀態碼。
-    $nested = @($a.Files.Keys | Where-Object { $a.Files[$_].Len -lt 0 -and $a.Files[$_].Code -notmatch 'D' })
+    # 巢狀 repo 與 submodule 的內容一律沒看（見 Get-GitScan 上面的安全說明）；在 status 裡只是一個資料夾，看得到的只有狀態碼。
+    $nested = @(@($a.Files.Keys | Where-Object { $a.Files[$_].Len -lt 0 -and $a.Files[$_].Code -notmatch 'D' }) + $a.Subs | Select-Object -Unique)
     if ($nested.Count) { $notes.Add('巢狀 repo／submodule 的內容：' + (@($nested | Select-Object -First 5) -join '、') + $(if ($nested.Count -gt 5) { '…' } else { '' })) }
   }
   else {
