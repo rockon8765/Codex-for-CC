@@ -91,7 +91,7 @@ $useLastmsg = ($helpOk -and ($helpOut -match '--output-last-message'))
 # 為什麼要時限（2026-12-22）：plugin list 會向遠端抓外掛清單，連線一直不回時原本會無限等，畫面上也沒有任何輸出。
 # 外掛段另給 240 秒：遠端目錄沒有快取時要抓完整份（約 2.4 萬筆，2026-12-23 實測約 120 秒、前一天約 3 分鐘），抓完才寫快取
 # （3 小時有效），太早中止等於每次都白抓。
-# CODEX_CHECK_LIST_TIMEOUT_SEC 是測試接縫，兩個時限一起換；不是 1–9999 的整數就用預設值。
+# CODEX_CHECK_LIST_TIMEOUT_SEC 給使用者調高時限用，測試也靠它縮短時限；兩個時限一起換，不是 1–9999 的整數就用預設值。
 $listTimeoutSec = 60; $pluginTimeoutSec = 240
 if ("$env:CODEX_CHECK_LIST_TIMEOUT_SEC" -match '^[1-9][0-9]{0,3}$') { $listTimeoutSec = $pluginTimeoutSec = [int]$env:CODEX_CHECK_LIST_TIMEOUT_SEC }
 function Invoke-CodexList([string]$sub, [int]$timeoutSec) {
@@ -122,7 +122,7 @@ function Invoke-CodexList([string]$sub, [int]$timeoutSec) {
       }
     }
     else {
-      $r.Note = "：超過 $timeoutSec 秒沒有回應，已中止；多半是連線問題，稍後重跑"
+      $r.Note = "：超過 $timeoutSec 秒沒有回應，已中止；清單可能太大或網路太慢，照原樣重跑多半一樣。要調高時限：設環境變數 CODEX_CHECK_LIST_TIMEOUT_SEC（1 到 9999 秒，外掛與 MCP／features 的時限一起換）再跑，並把 PowerShell 工具的前景時限（timeout）調得更長或改用背景跑；超級模式開著時，這樣跑要先有憑證"
       # cmd → node → codex 三層，只殺 cmd 會留下還在連線的 codex；5.1 沒有 Kill(true)。
       $null = & cmd.exe /d /c ('taskkill /T /F /PID {0} >NUL 2>NUL' -f $pr.Id)
     }
@@ -400,7 +400,7 @@ function Invoke-BaselineCheck {
 }
 
 # 能力面盤點＋baseline 比對不花模型額度 → 放在 24h 快取檢查之前，每次呼叫都跑（貴的 smoke test 仍走快取）。
-Write-Output "codex-check: 盤點能力面中（外掛清單要連線抓完整目錄，沒有快取時約 2 到 3 分鐘、最長等 $pluginTimeoutSec 秒；其他段最長 $listTimeoutSec 秒）"
+Write-Output "codex-check: 盤點能力面中（外掛清單要連線抓完整目錄，沒有快取時約 2 到 4 分鐘、最長等 $pluginTimeoutSec 秒；其他段最長 $listTimeoutSec 秒）"
 $capSnap = Get-CapabilitySnapshot
 Show-CapabilitySurface $capSnap
 Invoke-BaselineCheck $capSnap

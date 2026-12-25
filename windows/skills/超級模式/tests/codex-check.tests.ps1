@@ -679,6 +679,7 @@ function t_b_list_hang_times_out {  # plugin list 卡住 → 時限內放行、�
   Run-Check @{ CODEX_STUB_LIST_HANG_ADDR = $addr; CODEX_CHECK_LIST_TIMEOUT_SEC = '3'; CODEX_STUB_MCP = 'srv:enabled' }
   $dur = ((Get-Date) - $start).TotalSeconds
   AssertMatch 'b_list_hang' '訊息寫明逾時' '啟用外掛: \(查詢失敗：超過 3 秒沒有回應'
+  AssertMatch 'b_list_hang' '訊息給出調高時限的做法' '啟用外掛: \(查詢失敗：.*清單可能太大或網路太慢.*CODEX_CHECK_LIST_TIMEOUT_SEC.*前景時限'
   AssertNoMatch 'b_list_hang' '半截輸出不採信' 'half@m1'
   AssertMatch 'b_list_hang' '其他段照常盤點' 'MCP servers \(1\): srv\[enabled\]'
   Assert 'b_list_hang' 'smoke 照跑 exit 0' $script:rc

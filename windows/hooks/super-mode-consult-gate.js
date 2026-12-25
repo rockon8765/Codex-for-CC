@@ -39,6 +39,7 @@ const FLAG_STALE_MS = 8 * 60 * 60 * 1000; // 旗標殘留自動解除門檻
 const VERDICT_HINT = "簡報結尾要明確要求 Codex 最終回覆第一行必須是 ALLOW: <理由> 或 BLOCK: <理由>，否則 exit 43、不鑄造憑證。";
 
 const MUTATING_FILE_TOOLS = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
+const SHELL_TOOLS = ["Bash", "PowerShell", "Monitor"]; // 有指令可判、憑證比 cwd 的工具
 // 會外發/排程/觸發遠端/改工作區的內建工具（非 shell、非 MCP）→ 也要憑證。
 // ⚠ 這份清單只有在 settings.json 的 PreToolUse matcher 也列到該工具名時才會生效
 //   （matcher 不匹配 = hook 根本不會被叫起）→ 增修時必須同步 settings.snippet.json，
@@ -124,12 +125,28 @@ const READONLY_SEG = [
   // gh api：帶欄位或 --input 時預設改送 POST，除非明寫 GET；graphql 一律 POST，只擋 mutation。
   /^gh\s+api\b(?!.*(?:-X|--method)[\s=]*["']?(?:POST|PUT|PATCH|DELETE))(?:\s+graphql\b(?!.*\bmutation\b)|(?=.*(?:-X|--method)[\s=]*["']?GET\b)|(?!.*\s(?:-f|--field|--raw-field|--input)))/i,
   /^sed\s+-n\b/i,
-  /^\S*python3?(\.exe)?\s+-m\s+pytest\b/i,
+  /^\S*python3?(\.exe)?\s+-m\s+(pytest|unittest)\b/i,
   /^\S*pytest(\.exe)?\b/i,
   /^(select|sls|gc|gci|gcm|gm)\b/i,
   /^\$\w+\s*=\s*(Get-\w+|Select-\w+|Measure-Object|Test-Path|Test-Connection|Resolve-Path|Compare-Object|ConvertFrom-\w+|Import-Csv|Split-Path|Join-Path)\b/i,
   /^(Get-\w+|Select-Object|Select-String|Select-Xml|Measure-Object|Test-Path|Test-Connection|Resolve-Path|Compare-Object|Format-(?:Table|List|Wide|Custom|Hex)|Out-String|Out-Host|Write-Output|Write-Host|Write-Verbose|ForEach-Object|Where-Object|Sort-Object|Group-Object|ConvertFrom-\w+|ConvertTo-Json|Split-Path|Join-Path|Start-Sleep|Set-Location)\b/i,
 ];
+
+// shell 賦值的值，下面兩條共用。跳脫字元要整組認，"a\"b"、it\'s 才不會在跳脫的引號處斷掉。四種選項開頭字元互斥，不會回溯爆量。
+const SHELL_VALUE = String.raw`(?:"(?:[^"\\]|\\[^])*"|'[^']*'|\\[^]|[^\s"'\\])*`;
+// 賦值前綴：NAME=value 後面還接指令時，真正跑的是後面那個指令。白名單不分大小寫又用 \b 收尾，變數名撞到白名單字
+// （ENV、DIR、TYPE、FIND…）會整段誤放行，所以先排除；後面沒接指令的純賦值照舊。
+const ASSIGN_THEN_COMMAND_RE = new RegExp(String.raw`^\w+\+?=${SHELL_VALUE}\s+\S`);
+// env 前綴：同理，拿掉 env 與它的選項、賦值，改判後面的指令。-S、-C 這類不認得的選項留在原處，會落到 default-deny。
+// 結尾的反斜線是續行：真正的指令在下一行，那一行會另外判定。
+const ENV_PREFIX_RE = new RegExp(
+  String.raw`^env(?:\.exe)?(?=\s|$)(?:\s+(?:-i|-0|-|--ignore-environment|--null|-u\s*\w+|--unset=\w+|--help|--version|\w+=${SHELL_VALUE})(?=\s|$))*\s*(?:\\$)?`,
+  "i"
+);
+// 拒絕訊息回顯前要遮掉的字串：常見的金鑰前綴，或 16 字以上、字母數字混雜而且中間沒有分隔的字串
+const SECRET_LIKE_RE = /\b(?:sk|pk|rk|gh[a-z]|github_pat|glpat|xox[a-z])[-_][\w-]{8,}|(?=[a-z]*\d)(?=\d*[a-z])[a-z\d]{16,}/gi;
+// 拒絕訊息要多印一個子指令才看得懂的工具
+const SUBCOMMAND_TOOL_RE = /^(?:git|gh|npm|npx|pnpm|yarn|cargo|go|dotnet|docker|kubectl|terraform|pip3?|conda|uv|make|brew)$/i;
 
 // MCP 工具名關鍵字：寫入/外發 → gate；唯讀 → 放行（唯讀優先）
 const MCP_READ_RE = /(read|get|list|search|fetch|query|download|view|describe|inspect|snapshot|screenshot|context|logs|console|network|find|cursor_position|resolve)/i;
@@ -376,6 +393,20 @@ function decide(input, testOpts) {
 
   if (!gated) return { allow: true };
 
+  // 有憑證也拒的 MCP 排在憑證檢查之前：無憑證時才不會先叫人諮詢，諮詢完又被拒
+  if (mcpAuth && mcpAuth.kind === "harddeny") {
+    // 被擋 tool 名來自不可信 input：移除非可列印 ASCII(含控制/零寬/雙向字元)、壓縮空白、截斷 160，再回饋。
+    const safeTool = String(tool).replace(/[^ -~]/g, "").replace(/\s+/g, " ").slice(0, 160);
+    return {
+      allow: false,
+      reason:
+        "[超級模式] MCP 寫入/未知工具無 repo path 綁定，超級模式下不放行：有憑證也一樣，不必為此諮詢。" +
+        "停止重試並向使用者回報；要不要關閉超級模式，或把此工具加入 hook 的 MCP_PATHLESS_ALLOW/policy 白名單，由使用者決定。" +
+        " 被擋工具: " + safeTool +
+        "。白名單真值在 Codex-for-CC repo 的 windows／macos hooks/super-mode-consult-gate.js(改完須重裝同步 ~/.claude/hooks/)。",
+    };
+  }
+
   const scriptTailDenial = scriptTailBlocked && {
     allow: false,
     reason:
@@ -396,15 +427,6 @@ function decide(input, testOpts) {
       const mcpDenyBase =
         "[超級模式] MCP 寫入/未知工具無 repo path 綁定，超級模式下不放行(即使有憑證)。" +
         "請關閉超級模式、或把此工具加入 hook 的 MCP_PATHLESS_ALLOW/policy 白名單後重試。";
-      if (mcpAuth.kind === "harddeny") {
-        // 被擋 tool 名來自不可信 input：移除非可列印 ASCII(含控制/零寬/雙向字元)、壓縮空白、截斷 160，再回饋。
-        const safeTool = String(tool).replace(/[^ -~]/g, "").replace(/\s+/g, " ").slice(0, 160);
-        return {
-          allow: false,
-          reason: mcpDenyBase + " 被擋工具: " + safeTool +
-            "。白名單真值在 Codex-for-CC repo 的 windows／macos hooks/super-mode-consult-gate.js(改完須重裝同步 ~/.claude/hooks/)。",
-        };
-      }
       if (mcpAuth.kind === "pathbound") {
         const mcpRepo = credRepo;
         const fields = mcpAuth.entry && Array.isArray(mcpAuth.entry.pathFields) ? mcpAuth.entry.pathFields : [];
@@ -431,7 +453,8 @@ function decide(input, testOpts) {
           (actionPath || "(未知路徑)") + "。" + (altActionPath
             ? "這條指令涉及超級模式專案(" + altActionPath + ")：請用該專案的憑證(codex-consult.ps1 -Dir " +
               altActionPath + " -PromptFile <brief>)，不要為目前目錄另鑄憑證。" + VERDICT_HINT
-            : "請針對本專案重新諮詢：codex-consult.ps1 -Dir <本專案根> -PromptFile <brief>。" + VERDICT_HINT),
+            : cdBackHint(tool, projectDir, credRepo) + "請針對本專案重新諮詢：codex-consult.ps1 -Dir <本專案根> -PromptFile <brief>。" + VERDICT_HINT) +
+          triggerHint(ti.command, tool),
       };
     }
     if (consuming) demoteToken(token); // 收尾動作 → 憑證只剩 3 分鐘餘裕
@@ -444,14 +467,18 @@ function decide(input, testOpts) {
     allow: false,
     reason:
       "[超級模式] 此動作(" + category + ": " + tool + ")需要 20 分鐘內的 Codex 諮詢憑證。" +
+      triggerHint(ti.command, tool) +
       (altActionPath ? "這條指令提到超級模式專案(" + altActionPath + ")，-Dir 請用該專案根。" : "") +
       "若你是子代理(subagent / Workflow agent)：禁止自行諮詢或派工——把被擋的動作與本理由回報 orchestrator(主 Claude)後就停手，由主線統一處理。" +
       "主線 Claude 的步驟：" +
-      "①用 Write 工具把諮詢簡報寫進 scratchpad(豁免路徑，別用 shell 寫)。" + VERDICT_HINT + " " +
+      "①用 Write 工具把諮詢簡報寫進 scratchpad(豁免路徑，別用 shell 寫)。" + VERDICT_HINT +
+      "一次問多個動作時，要求逐項標 ALLOW／BLOCK 與解除條件。 " +
       "②用 PowerShell 工具(非 Bash 包 powershell -Command)跑 " +
       "~/.claude/skills/超級模式/scripts/codex-consult.ps1 -Dir <repo> -PromptFile <brief>(一律 -PromptFile) " +
       // 不能只寫「成功後重試」：BLOCK 也是合格回覆、也會鑄證（憑證是諮詢收據，hook 不讀裁決）。
-      "③先讀諮詢回覆首行的裁決：ALLOW 才重試此動作；BLOCK 就停手、向使用者回報，不要重試(BLOCK 也會鑄造憑證——憑證是諮詢收據，不是動作授權)。" +
+      "③先讀諮詢回覆的逐項裁決：明確 ALLOW 的動作才重試，沒被回答的不算 ALLOW。" +
+      "有 BLOCK 就先向使用者回報，被否決的動作與依賴它的後續動作都不要原樣重試(BLOCK 也會鑄造憑證——憑證是諮詢收據，不是動作授權)。" +
+      "裁決已明列可自行核實的解除條件時，完成並記錄驗證後可繼續；其餘只針對修正後的爭議動作重問一次，仍有爭議就交由使用者裁決。" +
       // 不直接叫人跑 -Off：旗標與憑證是全機單一檔，沒開超級模式的 session 照舊訊息關過別人的（backlog GATE-SCOPE-SHARED-STATE）。
       "若你認為超級模式不該擋這個 session：先用 PowerShell 工具跑不帶參數的 scripts/super-mode.ps1 查狀態與 scope。" +
       "只有這個 session 自己開的超級模式已經收尾，才跑 scripts/super-mode.ps1 -Off；" +
@@ -857,15 +884,77 @@ function isExemptPath(fp, claude) {
 }
 
 function isReadOnlyCommand(cmd, tool) {
-  // 命令/程序替換 = 可跑任意程式 → 一律不算唯讀（$(...)、反引號、<(...)、>(...)）
-  if (/\$\(|`|<\(|>\(/.test(cmd)) return false;
-  // 先剝掉無害的重導向，再檢查殘留的 > (寫檔) 就不算唯讀
-  const c = stripHarmlessRedirects(cmd, tool);
-  if (/>/.test(c)) return false;
-  if (tool === "PowerShell" && hasUnsafePowerShellCall(c)) return false;
-  return commandSegments(c).every((t) => !t || READONLY_SEG.some((re) => re.test(t)));
+  return !readOnlyBlocker(cmd, tool);
   // ⚠ 注意：isReadOnlyCommand("") === true（空字串沒有任何 segment 可否決）。
   //   任何「可能沒有 command 欄位」的工具都不可以直接把空字串餵進來判定，否則等於 fail-open。
+}
+
+// 不算唯讀的原因，唯讀就回空字串。判定與拒絕訊息共用這一份，兩邊的說法才不會不同。
+function readOnlyBlocker(cmd, tool) {
+  // 命令/程序替換 = 可跑任意程式 → 一律不算唯讀（$(...)、反引號、<(...)、>(...)）
+  if (/\$\(|`|<\(|>\(/.test(cmd)) return "命令替換(引號內的 $(…) 與反引號也算)";
+  // 先剝掉無害的重導向，再檢查殘留的 > (寫檔) 就不算唯讀
+  const c = stripHarmlessRedirects(cmd, tool);
+  if (/>/.test(c)) return "寫檔重導向 >(引號內的也算)";
+  if (tool === "PowerShell" && hasUnsafePowerShellCall(c)) return "PowerShell 腳本區塊或 & (…) 裡的指令";
+  const seg = commandSegments(c).find((t) => t && !isReadOnlySegment(t));
+  return seg ? "「" + describeSegment(seg) + "」這一段，它不在唯讀白名單" : "";
+}
+
+function isReadOnlySegment(seg) {
+  return !ASSIGN_THEN_COMMAND_RE.test(seg) && READONLY_SEG.some((re) => re.test(seg));
+}
+
+// 拒絕訊息：指出是哪個字樣或哪一段觸發，以及唯讀被誤擋時怎麼改寫。runner 碰暫存路徑時回空字串，類別名稱已經講明原因。
+function triggerHint(command, tool) {
+  if (!SHELL_TOOLS.includes(tool)) return "";
+  const cmd = String(command || "");
+  const re = DESTRUCTIVE.find((r) => r.test(cmd));
+  const trigger = re ? "「" + describePhrase(cmd.match(re)[0]) + "」這個字樣(引號內的文字也算)" : readOnlyBlocker(cmd, tool);
+  if (!trigger) return "";
+  return "觸發的是" + trigger + "。若這條其實只是唯讀查看，不必諮詢：改用 Read 工具，或改寫指令，" +
+    "拿掉上述字樣與引號內的 | ; & < >(grep 可拆成多個 -e)。";
+}
+
+// 引數可能帶密碼或權杖，所以只印賦值的變數名、指令名，SUBCOMMAND_TOOL_RE 的工具再加子指令。
+// 賦值後面的字可能還是值的一部分時只印賦值：引號不成對（這一段是從引號中間切開的）、陣列 A=(…)、${…} 裡有空白。
+// PowerShell 的 $x=… 不是前綴，當成一個字處理。
+function describeSegment(seg) {
+  const head = seg.slice(0, 400);
+  const words = head.match(/(?:"(?:[^"\\]|\\[^])*"|'[^']*'|\\[^]|[^\s"'\\]|["'\\][^]*)+/g) || [];
+  const at = words.findIndex((w) => !/^["']?[a-z_][\w-]*\+?=/i.test(w));
+  const assigns = at === -1 ? words : words.slice(0, at);
+  const valueMayContinue = /["'\\]/.test(head.replace(/"(?:[^"\\]|\\[^])*"|'[^']*'|\\[^]/g, "")) ||
+    assigns.some((w) => w.includes("=(") || w.split("${").length !== w.split("}").length);
+  const shown = assigns.slice(0, 2);
+  if (at !== -1 && !(assigns.length && valueMayContinue)) {
+    shown.push(words[at]);
+    if (SUBCOMMAND_TOOL_RE.test(words[at]) && /^[a-z][\w:-]*$/i.test(words[at + 1] || "")) shown.push(words[at + 1]);
+  }
+  return shown.map(safeWord).join(" ");
+}
+
+// DESTRUCTIVE 命中的文字：gh api 那條中間可能夾著標頭，只留頭尾
+function describePhrase(matched) {
+  const w = matched.replace(/^[;&|(\s]+/, "").split(/\s+/);
+  return (w.length > 3 ? [w[0], w[1], "…", w[w.length - 1]] : w).map(safeWord).join(" ");
+}
+
+// 單字回顯前的處理：先截短（SECRET_LIKE_RE 對很長的純字母字串是平方成本），等號或左括號後面一律不印，去控制／方向字元，遮掉像金鑰的字串
+function safeWord(word) {
+  const w = word.slice(0, 400).split(/\s/)[0].replace(/\p{C}/gu, "");
+  const end = w.search(/[=(]/);
+  const kept = Array.from((end === -1 ? w : w.slice(0, end + 1)).replace(SECRET_LIKE_RE, "(已遮蔽)"));
+  return kept.slice(0, 40).join("") + (end !== -1 || kept.length > 40 ? "…" : "");
+}
+
+// cwd 被先前的 cd 帶出憑證專案、啟動專案還在裡面時，cd 回去就好。憑證是全機單一檔，可能屬於別的 session 的專案，
+// 所以啟動專案不在憑證專案內就不提示；路徑含 & 之類字元時單獨 cd 也會被擋，同樣不提示。
+function cdBackHint(tool, projectDir, credRepo) {
+  const back = 'cd "' + projectDir + '"';
+  if (!SHELL_TOOLS.includes(tool) || !projectDir || !isUnder(projectDir, credRepo) || !isReadOnlyCommand(back, tool)) return "";
+  return "這個 session 的啟動專案在憑證專案內，只是目前目錄不在裡面(多半是先前的 cd 帶出去的)：先單獨跑一次 " + back +
+    " (不要和別的指令寫在同一條)再重試，不必重新諮詢。若本來就要在目前目錄動手，";
 }
 
 // 引號外比完整目標：後面要接斷字字元，>nul.txt、>nul'.txt'、>/dev/nullx 都是別的檔。2>&1、$null 另接
@@ -893,9 +982,9 @@ function stripHarmlessRedirects(cmd, tool) {
 }
 
 // 切成指令段：&& || ; | 換行，以及單一 & (背景作業)，再去掉段首的空白、( 與引號。c 要先剝過重導向，
-// 2>&1 的 & 才不會被當分隔。唯讀判定與 runner 判定都走這兩步，「哪裡是指令開頭」才不會各有一套。
+// 2>&1 的 & 才不會被當分隔。唯讀判定與 runner 判定都走這幾步，「哪裡是指令開頭」才不會各有一套。env 前綴也在這裡拿掉。
 function commandSegments(c) {
-  return c.replace(/&&|\|\|/g, ";").split(/[;|&\r\n]+/).map((s) => s.trim().replace(/^[&('"\s]+/, ""));
+  return c.replace(/&&|\|\|/g, ";").split(/[;|&\r\n]+/).map((s) => s.trim().replace(/^[&('"\s]+/, "").replace(ENV_PREFIX_RE, ""));
 }
 
 // 接回續行。看工具：PowerShell 是反引號加換行，bash 是反斜線加 LF（接 CRLF 不算）。前面要有空白，才不會把兩個反斜線或
@@ -932,7 +1021,8 @@ function hasUnsafePowerShellCall(c) {
   for (const m of bare.matchAll(/(?<![@$])\{\s*([^;|&\r\n{}]*)/g)) {
     const head = m[1].trim();
     if (!/^(?:[A-Za-z_~\\/]|\.[\s\\/])/.test(head) || PS_BLOCK_KEYWORD.test(head)) continue;
-    if (!READONLY_SEG.some((re) => re.test(head))) return true;
+    const run = head.replace(ENV_PREFIX_RE, ""); // 與 commandSegments 同一套：env 前綴看後面的指令，單獨 env 放行
+    if (run && !isReadOnlySegment(run)) return true;
   }
   return false;
 }
