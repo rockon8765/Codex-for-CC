@@ -15,11 +15,17 @@
   （--output-last-message），exit 0、逐字稿完整、確認有內容才複製過去；失敗時這個檔不動，
   本次回覆只留在 _last.txt。Codex 回 0 但沒有本次最終回覆 → exit 46 +
   EXEC_LAST_MESSAGE_MISSING；複製到 -OutFile 失敗 → exit 46 + EXEC_OUTFILE_FAILED。
+.PARAMETER NoWorkerRules
+  不要自動把 references\worker-rules.md（角色、寫入範圍、動作安全、分工）接在簡報前面。
+.PARAMETER SingleAgent
+  限定 worker 單人執行：多傳 --no-subagents。Codex CLI 不認得這個旗標時直接停下、不派工。
 .EXAMPLE
   .\codex-exec.ps1 -Dir C:\proj -PromptFile <scratchpad>\task.txt
 .NOTES
   派工一律用 run_in_background:true 跑本腳本（重任務常超過工具 10 分鐘上限）。
-  全程輸出自動存 ~/.claude/super-mode-logs/codex_exec_<ts>.txt。
+  全程輸出自動存 ~/.claude/super-mode-logs/codex_exec_<ts>.txt，段落依序是 DISPATCH、BASELINE（呼叫 codex
+  之前就寫好）、CODEX OUTPUT、STDERR（codex 結束後才寫）、CHANGES（派工前後的檔案差異）。
+  exec OK 只代表 codex 程序結束而且交回了最終回覆，不代表任務完成；退出碼也不反映 worker 說了什麼。
   STDIN 佈線(v3)：簡報正規化成 UTF-8(無 BOM)暫存檔，用 cmd /s /c 的 `<` 重導向
   位元組直達 codex。不要用 PowerShell pipe — PS 5.1 在 script 內設 $OutputEncoding
   對 native pipe 不生效(作用域坑)，中文會全變 '?'；positional 傳 prompt 會被
@@ -30,7 +36,9 @@ param(
   [string]$Prompt,
   [string]$PromptFile,
   [string]$OutFile,
-  [switch]$Quiet,   # 背景派工建議帶：stdout 只印摘要，逐字稿仍寫 log；收工後讀 _last.txt、git status（含未追蹤與已 staged 的檔）與完整變更
+  [switch]$Quiet,   # 背景派工建議帶：stdout 只印摘要，逐字稿仍寫 log；收工後讀 _last.txt、檔案變動清單與完整變更
+  [switch]$NoWorkerRules,
+  [switch]$SingleAgent,
   [string]$SchemaFile   # 可選：JSON schema 檔路徑；給了就讓 Codex 最終回覆符合此結構(--output-schema)，好機器驗收
 )
 $codexCmd = "C:\npm\codex.cmd"
@@ -84,6 +92,227 @@ function Read-TextSmart([string]$path) {
   return [System.Text.Encoding]::UTF8.GetString($b)
 }
 
+# 跑一個有時限的外部查詢（git、codex --help）。用 .NET Process 而不是 `&`：不碰 $LASTEXITCODE、不受呼叫端 preference
+# 影響，也能逾時中止。啟動失敗或逾時丟例外，由呼叫端決定怎麼辦。
+function Invoke-Bounded([string]$file, [string]$arguments, [string]$cwd, [int]$timeoutSec) {
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = $file; $psi.Arguments = $arguments; $psi.WorkingDirectory = $cwd
+  $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+  $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+  $psi.StandardOutputEncoding = New-Object System.Text.UTF8Encoding $false
+  $proc = [System.Diagnostics.Process]::Start($psi)
+  try {
+    $proc.StandardInput.Close()
+    $so = $proc.StandardOutput.ReadToEndAsync(); $se = $proc.StandardError.ReadToEndAsync()
+    if (-not $proc.WaitForExit($timeoutSec * 1000)) {
+      try { $proc.Kill() } catch {}
+      throw ('逾時 ' + $timeoutSec + ' 秒：' + [System.IO.Path]::GetFileName($file) + ' ' + $arguments)
+    }
+    if (-not [System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]@($so, $se), 5000)) { throw '讀取輸出逾時' }
+    return @{ Code = $proc.ExitCode; Out = $so.Result }
+  }
+  finally { $proc.Dispose() }
+}
+
+# ══ 派工基準（2026-12-25）══ 派工前記下工作目錄的狀態，收工後列出差異。只供人核對：任何一步失敗都只印「無基準」，
+# 不擋派工、不影響退出碼。分不出變更是誰做的：同一目錄有別人同時在改時，也會列進來。
+# ⚠️ 不做 git add／write-tree 之類的快照：未追蹤的大檔會整份寫進 .git。
+# 上限是為了大型原始數據資料夾；超出的部分明說沒比對到，不當成沒變。
+$BASE_MAX_FILES = 20000      # 最多記幾個檔；放不下的資料夾整個跳過
+$BASE_SCAN_SEC = 20          # 列檔時限
+$BASE_HASH_FILE = 4MB        # 超過這個大小的檔只比大小與修改時間
+$BASE_HASH_TOTAL = 128MB
+$BASE_HASH_SEC = 10
+$BASE_GIT_SEC = 30
+$BASE_SHOW = 30              # 摘要最多列幾個路徑；完整清單在逐字稿
+
+# 一個檔的紀錄：@{ Code=git 狀態碼; From=更名前的路徑; Len; Ticks; Hash; NoRead }。Len=-1 ＝不存在或不是檔案。
+function New-FileRecord([string]$code, $info) {
+  $r = @{ Code = $code; From = ''; Len = [long]-1; Ticks = [long]0; Hash = ''; NoRead = $false }
+  if ($info -and $info.Exists) {
+    $r.Len = $info.Length; $r.Ticks = $info.LastWriteTimeUtc.Ticks
+    # 不讀內容的檔：雲端未下載的（Offline／RECALL_ON_OPEN／RECALL_ON_DATA_ACCESS，一讀就觸發下載），以及檔案連結（目標可能在外面、可能很大）。
+    $r.NoRead = (([int]$info.Attributes -band 0x441000) -ne 0) -or (($info.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -and [bool]$info.LinkType)
+  }
+  return $r
+}
+function Get-FileHashText([string]$path) {
+  $fs = $null; $sha = $null
+  try {
+    $fs = New-Object System.IO.FileStream $path, ([System.IO.FileMode]::Open), ([System.IO.FileAccess]::Read), ([System.IO.FileShare]'ReadWrite, Delete')
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    return ([BitConverter]::ToString($sha.ComputeHash($fs)) -replace '-', '').Substring(0, 16)
+  }
+  catch { return '' }
+  finally { if ($fs) { $fs.Dispose() }; if ($sha) { $sha.Dispose() } }
+}
+
+# 列出 $root 底下的檔（由淺到深）。$skip＝不要進去的資料夾；放不下、逾時或讀不到的資料夾整個跳過並記在 Skipped。
+# 不跟進 symlink／junction，也不看 .git。
+function Get-FileScan([string]$root, $skip, [int]$max) {
+  $files = New-Object 'System.Collections.Generic.Dictionary[string,object]' ([StringComparer]::OrdinalIgnoreCase)
+  $skipped = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([StringComparer]::OrdinalIgnoreCase)
+  $queue = New-Object 'System.Collections.Generic.Queue[string]'
+  $queue.Enqueue('')
+  $sw = [System.Diagnostics.Stopwatch]::StartNew()
+  while ($queue.Count -gt 0) {
+    $rel = $queue.Dequeue()
+    if ($skip -and $skip.ContainsKey($rel)) { continue }
+    if ($sw.Elapsed.TotalSeconds -gt $BASE_SCAN_SEC) { $skipped[$rel] = '列檔超過 ' + $BASE_SCAN_SEC + ' 秒'; continue }
+    $hereFiles = New-Object 'System.Collections.Generic.List[object]'
+    $hereDirs = New-Object 'System.Collections.Generic.List[string]'
+    $why = ''
+    try {
+      $di = New-Object System.IO.DirectoryInfo $(if ($rel) { [System.IO.Path]::Combine($root, $rel) } else { $root })
+      foreach ($it in $di.EnumerateFileSystemInfos()) {
+        $name = $(if ($rel) { $rel + '\' + $it.Name } else { $it.Name })
+        if ($it -is [System.IO.DirectoryInfo]) {
+          if ($it.Name -ieq '.git') { continue }
+          if (($it.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -and $it.LinkType) { $skipped[$name] = '連結，不跟進'; continue }
+          $hereDirs.Add($name)
+        }
+        else {
+          $hereFiles.Add(@($name, (New-FileRecord '' $it)))
+          if (($files.Count + $hereFiles.Count) -gt $max) { $why = '檔案數超過上限 ' + $max; break }
+        }
+      }
+    }
+    catch { $why = '讀不到' }
+    if ($why) { $skipped[$rel] = $why; continue }
+    foreach ($f in $hereFiles) { $files[$f[0]] = $f[1] }
+    foreach ($d in $hereDirs) { $queue.Enqueue($d) }
+  }
+  return @{ Files = $files; Skipped = $skipped }
+}
+
+# git 的 HEAD 與 status。逐檔列出未追蹤的檔；--no-optional-locks 不改 index，關掉 fsmonitor 免得另起常駐程序。
+function Get-GitScan([string]$git, [string]$cwd, [string]$top) {
+  $pre = '--no-optional-locks -c core.fsmonitor=false '
+  $h = Invoke-Bounded $git ($pre + 'rev-parse --verify -q HEAD') $cwd $BASE_GIT_SEC
+  $st = Invoke-Bounded $git ($pre + 'status --porcelain -z --untracked-files=all') $cwd $BASE_GIT_SEC
+  if ($st.Code -ne 0) { throw ('git status 退出碼 ' + $st.Code) }
+  $files = New-Object 'System.Collections.Generic.Dictionary[string,object]' ([StringComparer]::OrdinalIgnoreCase)
+  $parts = $st.Out.Split([char]0)
+  for ($i = 0; $i -lt $parts.Count; $i++) {
+    if ($parts[$i].Length -lt 4) { continue }
+    $code = $parts[$i].Substring(0, 2); $path = $parts[$i].Substring(3)
+    $info = $null
+    try { $info = New-Object System.IO.FileInfo ([System.IO.Path]::Combine($top, $path.Replace('/', '\'))) } catch {}
+    $files[$path] = New-FileRecord $code $info
+    if ($code -match '[RC]' -and ($i + 1) -lt $parts.Count) { $i++; $files[$path].From = $parts[$i] }   # 更名／複製：下一格是來源路徑
+  }
+  return @{ Files = $files; Head = $(if ($h.Code -eq 0) { $h.Out.Trim() } else { '（還沒有 commit）' }) }
+}
+
+# $before 空＝派工前；收工時帶入派工前的狀態，沿用同一種模式與同一個範圍（worker 新建的 .git 不會讓它改跑 git）。
+function Get-DirState([string]$cwd, $before) {
+  if ($before) {
+    if ($before.Mode -eq 'git') {
+      $s = Get-GitScan $before.Git $cwd $before.Root
+      return @{ Mode = 'git'; Root = $before.Root; Files = $s.Files; Head = $s.Head; Skipped = $null }
+    }
+    $s = Get-FileScan $cwd $before.Skipped ($before.Files.Count + $BASE_MAX_FILES)
+    return @{ Mode = 'files'; Root = $cwd; Files = $s.Files; Head = ''; Skipped = $s.Skipped }
+  }
+  $state = $null; $why = '不是 git 目錄'
+  if ($gitDir) {
+    $why = 'git 用不了'          # 沒裝、safe.directory、.git 壞掉、逾時…
+    $git = Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($git) {
+      try {
+        $top = Invoke-Bounded $git.Source 'rev-parse --show-toplevel' $cwd $BASE_GIT_SEC
+        # 整個工作目錄都被 .gitignore 忽略時，git status 什麼都看不到，改用檔案清單。
+        $ign = Invoke-Bounded $git.Source 'check-ignore -q .' $cwd $BASE_GIT_SEC
+        if ($ign.Code -eq 0) { $why = '工作目錄被 .gitignore 忽略' }
+        elseif ($top.Code -eq 0 -and $top.Out.Trim()) {
+          $rootPath = $top.Out.Trim().Replace('/', '\')
+          $s = Get-GitScan $git.Source $cwd $rootPath
+          $state = @{ Mode = 'git'; Root = $rootPath; Files = $s.Files; Head = $s.Head; Skipped = $null; Git = $git.Source }
+        }
+      }
+      catch { $state = $null }
+    }
+  }
+  if (-not $state) {
+    if ([System.IO.Path]::GetPathRoot($cwd) -eq $cwd) { throw '工作目錄是磁碟根，範圍太大' }
+    $s = Get-FileScan $cwd $null $BASE_MAX_FILES
+    if ($s.Skipped.ContainsKey('')) { throw ('工作目錄頂層' + $s.Skipped['']) }
+    $state = @{ Mode = 'files'; Root = $cwd; Files = $s.Files; Head = ''; Skipped = $s.Skipped; Why = $why }
+  }
+  $left = [long]$BASE_HASH_TOTAL; $sw = [System.Diagnostics.Stopwatch]::StartNew(); $plain = 0
+  foreach ($k in $state.Files.Keys) {
+    $r = $state.Files[$k]
+    if ($r.Len -lt 0) { continue }
+    if (-not $r.NoRead -and $r.Len -le $BASE_HASH_FILE -and $r.Len -le $left -and $sw.Elapsed.TotalSeconds -lt $BASE_HASH_SEC) {
+      $left -= $r.Len
+      $r.Hash = Get-FileHashText ([System.IO.Path]::Combine($state.Root, $k.Replace('/', '\')))
+    }
+    if (-not $r.Hash) { $plain++ }
+  }
+  $state.Plain = $plain
+  return $state
+}
+
+# 派工前後都在的檔有沒有變。派工前算過雜湊而且大小相同才重算；否則看大小與修改時間。
+function Test-FileChanged($old, $new, [string]$full, $ctx) {
+  if ($old.Len -ne $new.Len) { return $true }
+  if ($old.Hash) {
+    $h = $(if ($ctx.Sw.Elapsed.TotalSeconds -lt (2 * $BASE_HASH_SEC)) { Get-FileHashText $full } else { '' })
+    if ($h) { return ($h -ne $old.Hash) }
+    $ctx.Plain++
+  }
+  return ($old.Ticks -ne $new.Ticks)
+}
+# 回傳 @{ Lines=每個變動一行; Add; Mod; Del; Other; Notes=沒比對到什麼 }
+function Compare-DirState($b, $a) {
+  $lines = New-Object 'System.Collections.Generic.List[string]'
+  $notes = New-Object 'System.Collections.Generic.List[string]'
+  $n = @{ Add = 0; Mod = 0; Del = 0; Other = 0 }
+  $ctx = @{ Sw = [System.Diagnostics.Stopwatch]::StartNew(); Plain = [int]$b.Plain }
+  foreach ($k in $a.Files.Keys) {
+    $new = $a.Files[$k]
+    $full = [System.IO.Path]::Combine($a.Root, $k.Replace('/', '\'))
+    $old = $null
+    if ($b.Files.TryGetValue($k, [ref]$old)) {
+      if (-not (Test-FileChanged $old $new $full $ctx) -and $old.From -ceq $new.From) {
+        # 內容沒變、只有狀態碼變（例如被 git add）：不說成修改。
+        if ($old.Code -cne $new.Code) { $n.Other++; $lines.Add('只有 git 狀態改變（' + $old.Code + ' → ' + $new.Code + '）  ' + $k) }
+        continue
+      }
+    }
+    elseif ($b.Mode -eq 'files') { $n.Add++; $lines.Add('新增  ' + $k); continue }
+    if ($new.From) { $n.Other++; $lines.Add('更名或複製  ' + $new.From + ' → ' + $k) }
+    elseif ($new.Code -match 'D') { $n.Del++; $lines.Add('刪除  ' + $k) }
+    elseif (-not $old -and $new.Code -match '[?A]') { $n.Add++; $lines.Add('新增  ' + $k) }
+    else { $n.Mod++; $lines.Add('修改  ' + $k + $(if ($old -and $b.Mode -eq 'git') { '（派工前就有未提交的變更）' } else { '' })) }
+  }
+  foreach ($k in $b.Files.Keys) {
+    if ($a.Files.ContainsKey($k)) { continue }
+    $there = [System.IO.File]::Exists([System.IO.Path]::Combine($b.Root, $k.Replace('/', '\')))
+    if (-not $there -and ($b.Mode -eq 'files' -or $b.Files[$k].Code -eq '??')) { $n.Del++; $lines.Add('刪除  ' + $k) }
+    elseif ($b.Mode -eq 'git') { $n.Other++; $lines.Add('不再是未提交變更（改回 HEAD 或已 commit）  ' + $k) }
+    else { $n.Other++; $lines.Add('結果不明（收工後沒掃到）  ' + $k) }
+  }
+  if ($b.Head -ne $a.Head) { $n.Other++; $lines.Insert(0, 'HEAD 改變  ' + $b.Head + ' → ' + $a.Head) }
+  if ($b.Mode -eq 'git') {
+    $notes.Add('.gitignore 忽略的檔')
+    # 巢狀 repo／submodule 在 status 裡是一個資料夾，只看得到狀態碼。
+    $nested = @($a.Files.Keys | Where-Object { $a.Files[$_].Len -lt 0 -and $a.Files[$_].Code -notmatch 'D' })
+    if ($nested.Count) { $notes.Add('巢狀 repo／submodule 的內容：' + (@($nested | Select-Object -First 5) -join '、') + $(if ($nested.Count -gt 5) { '…' } else { '' })) }
+  }
+  else {
+    $dirs = @($b.Skipped.Keys | ForEach-Object { $_ + '（' + $b.Skipped[$_] + '）' }) +
+      @($a.Skipped.Keys | Where-Object { -not $b.Skipped.ContainsKey($_) } | ForEach-Object { $_ + '（收工後' + $a.Skipped[$_] + '）' })
+    if ($dirs.Count) { $notes.Add([string]$dirs.Count + ' 個資料夾：' + (@($dirs | Select-Object -First 5) -join '、') + $(if ($dirs.Count -gt 5) { '…' } else { '' })) }
+  }
+  if ($ctx.Plain) { $notes.Add([string]$ctx.Plain + ' 個檔只比大小與修改時間，沒比內容') }
+  return @{ Lines = $lines; Add = $n.Add; Mod = $n.Mod; Del = $n.Del; Other = $n.Other; Notes = $notes }
+}
+function Format-BaseLine([string]$path, $r) {
+  return ($r.Code + "`t" + $r.Len + "`t" + $(if ($r.Ticks) { ([datetime]$r.Ticks).ToString('yyyy-MM-ddTHH:mm:ssZ') } else { '-' }) +
+    "`t" + $(if ($r.Hash) { $r.Hash } else { '-' }) + "`t" + $path)
+}
+
 # C5 stage 1：舊行為是兩個都給就靜默採用 -PromptFile(呼叫端不會發現 inline 被丟掉) → fail-fast。
 if ($PromptFile -and $Prompt) {
   throw "同時給了 -Prompt 與 -PromptFile：語意不明確(舊行為靜默採用 -PromptFile)，拒絕執行。請只給 -PromptFile。"
@@ -103,6 +332,24 @@ elseif ($Prompt) {
 else { throw "需提供 -PromptFile（建議）或 -Prompt（已 deprecated）" }
 if ([string]::IsNullOrWhiteSpace($p)) { throw "Prompt is empty." }
 
+# 固定的 worker 規則接在簡報前面（2026-12-25）：實際派工的簡報常沒照範本寫，規則放在範本裡送不到 worker。
+# 規則檔讀不到只警告、照原簡報派工。
+$rulesState = '關閉（-NoWorkerRules）'
+if (-not $NoWorkerRules) {
+  $rulesFile = [System.IO.Path]::Combine($PSScriptRoot, '..', 'references', 'worker-rules.md')
+  $rules = ''
+  try { $rules = (Read-TextSmart ([System.IO.Path]::GetFullPath($rulesFile))).Trim() } catch { $rules = '' }
+  if ($rules) {
+    if ($SingleAgent) { $rules += "`n- **本次限定單人執行**：不開子代理，全部自己做。" }
+    $p = $rules + "`n`n---`n`n" + $p
+    $rulesState = '已附上'
+  }
+  else {
+    $rulesState = '沒附上（找不到或讀不到規則檔）'
+    [Console]::Error.WriteLine('EXEC_WORKER_RULES_MISSING: 讀不到 ' + $rulesFile + '，改用原簡報派工（worker 不會收到固定規則）。')
+  }
+}
+
 # 5.1 output-schema：給了 -SchemaFile 就轉絕對路徑並在啟動 Codex 前先驗證可解析(fail-fast)
 $schemaArg = ""
 if ($SchemaFile) {
@@ -112,6 +359,19 @@ if ($SchemaFile) {
   try { [System.IO.File]::ReadAllText($SchemaFile, (New-Object System.Text.UTF8Encoding $false)) | ConvertFrom-Json | Out-Null }
   catch { throw "SchemaFile is not valid JSON: $SchemaFile -- $_" }
   $schemaArg = '--output-schema "{5}" '   # 附加成最高編號 {5}，不動 stdin{3}/stderr{4}
+}
+
+# -SingleAgent：Codex CLI 0.179.0 起才有 --no-subagents，舊版會直接報參數錯誤。先問 --help；不支援或問不到就停，
+# 不默默改成可開子代理的派工。
+$soloArg = ''
+if ($SingleAgent) {
+  $help = ''
+  try { $help = (Invoke-Bounded (Join-Path $env:SystemRoot 'System32\cmd.exe') ('/d /s /c ""' + $codexCmd + '" exec --help"') $env:SystemRoot 60).Out }
+  catch { throw "-SingleAgent：查不到 codex exec --help，無法確認有沒有 --no-subagents -- $_ 。**尚未呼叫 codex**。" }
+  if ($help -notmatch '(?m)^\s*--no-subagents\b') {
+    throw "-SingleAgent：這版 Codex CLI 沒有 --no-subagents（0.179.0 起才有），無法限定單人執行。**尚未呼叫 codex**。請更新 CLI，或拿掉 -SingleAgent。"
+  }
+  $soloArg = '--no-subagents '
 }
 
 # -OutFile：目標在呼叫 codex **之前**就驗（2026-11-18；macOS codex-exec.sh 的 -o 同段）。等派工跑完才發現
@@ -155,7 +415,7 @@ $stdoutLines = New-Object System.Collections.Generic.List[string]
 # 逐字稿寫入錯誤只記**第一個**（後續多半是同一個原因刷屏），且絕不中止 pipeline。
 $transcriptErrors = New-Object System.Collections.Generic.List[string]
 $stderrText = ""
-$code = $null
+$code = $null; $nativeMissing = $false
 
 function Get-TranscriptNote {
   if ($transcriptErrors.Count -eq 0) { return "" }
@@ -207,7 +467,7 @@ function Find-Up([string]$start, [string]$name) {   # start 起往上第一個�
   }
   return $null
 }
-$rootArg = ''; $rootOverride = 'no'; $instrRoot = 'unknown'; $cwdAbs = $null
+$rootArg = ''; $rootOverride = 'no'; $instrRoot = 'unknown'; $cwdAbs = $null; $gitDir = $null
 try {
   $ri = Resolve-Path -LiteralPath $Dir -ErrorAction Stop
   if ($ri.Provider.Name -eq 'FileSystem' -and [System.IO.Directory]::Exists($ri.ProviderPath)) { $cwdAbs = $ri.ProviderPath }
@@ -246,6 +506,36 @@ catch {
   [Console]::Error.WriteLine("EXEC_TRANSCRIPT_UNAVAILABLE: 無法寫入暫存簡報 $brief -- $_ 。**尚未呼叫 codex**。")
   exit 46
 }
+
+# 派工資訊與基準在呼叫 codex **之前**就寫進逐字稿：程序被強殺時才留得住。任何失敗都不擋派工。
+$base = $null; $baseErr = ''
+try {
+  if (-not $cwdAbs) { throw '-Dir 不存在或不是一般資料夾' }
+  $base = Get-DirState $cwdAbs $null
+}
+catch { $base = $null; $baseErr = "$($_.Exception.Message)" }
+try {
+  $head = New-Object 'System.Collections.Generic.List[string]'
+  $head.Add('===== DISPATCH =====')
+  $head.Add('started: ' + (Get-Date -Format 'yyyy-MM-ddTHH:mm:sszzz'))
+  $head.Add('cwd: ' + $(if ($cwdAbs) { $cwdAbs } else { $Dir }))
+  $head.Add('last message: ' + $lastRun)
+  $head.Add('worker rules: ' + $rulesState + ' ; single agent: ' + $(if ($SingleAgent) { 'yes' } else { 'no' }))
+  $head.Add('===== BASELINE =====')
+  if ($base) {
+    $head.Add('mode: ' + $base.Mode + ' ; root: ' + $base.Root + $(if ($base.Mode -eq 'git') { ' ; HEAD: ' + $base.Head } else { '（' + $base.Why + '）' }) + ' ; entries: ' + $base.Files.Count)
+    if ($base.Skipped) { foreach ($k in $base.Skipped.Keys) { $head.Add('skipped: ' + $k + '（' + $base.Skipped[$k] + '）') } }
+    $head.Add("git`tsize`tmtime(UTC)`tsha256(前16碼)`tpath")
+    foreach ($k in $base.Files.Keys) { $head.Add((Format-BaseLine $k $base.Files[$k])) }
+  }
+  else { $head.Add('無基準：' + $baseErr) }
+  $head.Add('===== CODEX OUTPUT =====')
+  Add-Content -LiteralPath $log -Value $head -Encoding utf8 -ErrorAction Stop
+}
+catch { if ($base) { $base = $null; $baseErr = "基準寫不進逐字稿：$($_.Exception.Message)" } }
+# 走 stderr：stdout 留給摘要。主線沒等到完成通知時，靠這一行的時間戳查 codex 還在不在（orchestration「失敗 runbook」）。
+[Console]::Error.WriteLine('codex-exec: 開始派工 -- transcript: ' + $log)
+
 try {
   # stderr 導到獨立檔(編號佔位符 {4})；不可用 2>&1(會回灌 stdout)。$LASTEXITCODE 仍是 codex 退出碼。
   # $schemaArg 為空時 {5} 不出現、多帶的 -f 參數無害；有值時併入 --output-schema "{5}"
@@ -255,8 +545,8 @@ try {
   # 審核者固定 user（2026-12-23）：Codex 0.180.0 起 workspace-write 沒指定審核者時預設自動審查，可能核准 worker 在
   # 沙箱外執行（實測檔案寫到 -Dir 之外）。headless 沒有人可按，固定 user ＝ 這類請求立即被拒，與 0.179.0 以前相同。
   # 用 -c 不用 --approvals-reviewer：舊版 CLI 不認得新旗標會直接失敗；-c 新舊都行，只多印一行棄用警告。
-  # $rootArg（專案指示根，見上方）沒有大括號、不佔 -f 編號；空字串時本行與加入前逐位相同。
-  $inner = ('"{0}" exec --sandbox workspace-write --skip-git-repo-check -c approvals_reviewer=user -c memories.use_memories=false -c memories.generate_memories=false ' + $rootArg + '-C "{1}" ' + $schemaArg + '--output-last-message "{2}" < "{3}" 2> "{4}"') -f $codexCmd, $dirArg, $lastRun, $brief, $errFile, $SchemaFile
+  # $rootArg（專案指示根，見上方）與 $soloArg（-SingleAgent）沒有大括號、不佔 -f 編號；空字串時本行與加入前逐位相同。
+  $inner = ('"{0}" exec --sandbox workspace-write --skip-git-repo-check -c approvals_reviewer=user -c memories.use_memories=false -c memories.generate_memories=false ' + $soloArg + $rootArg + '-C "{1}" ' + $schemaArg + '--output-last-message "{2}" < "{3}" 2> "{4}"') -f $codexCmd, $dirArg, $lastRun, $brief, $errFile, $SchemaFile
 
   # ══ native capture scope ══════════════════════════════════════════════════
   # 唯一任務：把 codex 跑完、把退出碼與兩條 stream 完整帶出來。
@@ -302,7 +592,7 @@ try {
     [Console]::Error.WriteLine("EXEC_NATIVE_UNAVAILABLE: 無法取得 codex 的退出碼（native 很可能根本沒啟動，" +
       "例如 PATH 缺 System32 導致找不到 cmd.exe）" + $(if ($nativeError) { " -- $nativeError" } else { "" }) +
       "。**不得視為成功**。transcript: $log")
-    $code = 127
+    $code = 127; $nativeMissing = $true
   }
   if (Test-Path -LiteralPath $errFile) {
     try { $stderrText = [System.IO.File]::ReadAllText($errFile, (New-Object System.Text.UTF8Encoding $false)) }
@@ -319,12 +609,35 @@ finally {
   Remove-Item -LiteralPath $errFile -Force -ErrorAction SilentlyContinue
 }
 
+# 收工後與基準比對。已經拿到 $code，也已寫完 STDERR 段；這裡的任何失敗都只影響摘要文字，不碰退出碼與 $transcriptErrors。
+# 要排在交付 -OutFile 之前，免得本腳本自己寫的檔被列成變動。
+$changeLines = New-Object 'System.Collections.Generic.List[string]'
+if ($nativeMissing) { }        # codex 沒啟動，不可能有變動
+elseif ($base) {
+  try {
+    $diff = Compare-DirState $base (Get-DirState $cwdAbs $base)
+    $how = $(if ($base.Mode -eq 'git') { 'git status 派工前後比對' + $(if ($base.Root -ne $cwdAbs) { '，路徑從 ' + $base.Root + ' 起算' } else { '' }) } else { $base.Why + '，檔案清單派工前後比對' })
+    if ($diff.Lines.Count) {
+      $changeLines.Add('檔案變動（' + $how + '）：新增 ' + $diff.Add + '、修改 ' + $diff.Mod + '、刪除 ' + $diff.Del + $(if ($diff.Other) { '、其他 ' + $diff.Other } else { '' }))
+    }
+    else { $changeLines.Add('檔案變動（' + $how + '）：比對範圍內沒有變動') }
+    try { Add-Content -LiteralPath $log -Value (@('===== CHANGES =====') + @($changeLines) + @($diff.Lines) + @($diff.Notes | ForEach-Object { '沒比對到：' + $_ })) -Encoding utf8 -ErrorAction Stop; $rest = '個見逐字稿的 CHANGES 段' }
+    catch { $rest = '個沒列出，而且清單寫不進逐字稿，請自行核對' }
+    foreach ($l in @($diff.Lines | Select-Object -First $BASE_SHOW)) { $changeLines.Add('  ' + $l) }
+    if ($diff.Lines.Count -gt $BASE_SHOW) { $changeLines.Add('  …另外 ' + ($diff.Lines.Count - $BASE_SHOW) + ' ' + $rest) }
+    if ($diff.Notes.Count) { $changeLines.Add('沒比對到：' + ($diff.Notes -join '；')) }
+  }
+  catch { $changeLines.Clear(); $changeLines.Add("檔案變動：收工後比對失敗（$($_.Exception.Message)），派工前的基準在逐字稿") }
+}
+else { $changeLines.Add('檔案變動：無基準（' + $baseErr + '），請自行核對') }
+
 # 本次最終回覆：有內容才算數；有 -OutFile 而且派工成功才交付過去。失敗也交付的話，會蓋掉同一路徑上次成功的結果。
 # ⚠️ 這一段在擷取 $code 之後、裁決之前：一律 try/catch，不得讓例外把退出碼蓋成 1。
-$lastOk = $false
+$lastOk = $false; $lastText = ''
 try {
   if (Test-Path -LiteralPath $lastRun -PathType Leaf) {
-    $lastOk = -not [string]::IsNullOrWhiteSpace([System.IO.File]::ReadAllText($lastRun))
+    $lastText = [System.IO.File]::ReadAllText($lastRun)
+    $lastOk = -not [string]::IsNullOrWhiteSpace($lastText)
   }
 }
 catch { $lastOk = $false }
@@ -345,6 +658,7 @@ if ($code -eq 0) {
   if ($transcriptErrors.Count -gt 0) {
     [Console]::Error.WriteLine("EXEC_TRANSCRIPT_FAILED: codex 成功 (exit 0)，但逐字稿寫入失敗 -- " +
       $transcriptErrors[0] + " 。transcript(可能不完整): $log ; last message: " + $lastNote + $staleNote)
+    foreach ($l in $changeLines) { [Console]::Error.WriteLine($l) }
     exit 46
   }
   # codex 成功但沒有本次的最終回覆 → 不得回報成功：主線收工後靠它、git status 與完整變更驗收，缺件等於沒有驗收材料。
@@ -352,18 +666,35 @@ if ($code -eq 0) {
     [Console]::Error.WriteLine('EXEC_LAST_MESSAGE_MISSING: codex 成功 (exit 0)，但沒有產生本次的最終回覆（' + $lastRun +
       ' 不存在或只有空白）。worker 可能已經改檔：先核對 git status／git diff 與逐字稿，不要直接重派。' + $staleNote +
       ' transcript: ' + $log)
+    foreach ($l in $changeLines) { [Console]::Error.WriteLine($l) }
     exit 46
   }
   if ($deliverErr) {
     [Console]::Error.WriteLine('EXEC_OUTFILE_FAILED: codex 成功 (exit 0)，本次最終回覆在 ' + $lastRun +
       '，但寫不進 -OutFile 目標 ' + $outTarget + ' -- ' + $deliverErr + ' 。' + $outTarget +
       ' 若有內容，是先前留下的。transcript: ' + $log)
+    foreach ($l in $changeLines) { [Console]::Error.WriteLine($l) }
     exit 46
   }
   Write-Output ("exec OK -- transcript: $log ; last message: $OutFile" + $rootNote)
+  Write-Output '程序：codex 已結束，退出碼 0。這只代表程序跑完，不代表任務完成。'
+  # worker 的話原樣引用、每行加「  | 」，不判讀、也不會和本腳本的行混在一起。太長時留頭尾並說明省略多少。
+  if ($SchemaFile) { Write-Output 'worker 自述：最終回覆是 JSON（-SchemaFile），請讀 last message 檔。' }
+  elseif (-not $Quiet) { Write-Output 'worker 自述：見上方輸出，未經核對。' }
+  else {
+    $say = ($lastText -replace '\r\n?', "`n" -replace '[\x00-\x08\x0b-\x1f\x7f-\x9f]', ' ').Trim()
+    $cut = $say.Length - 3500
+    if ($say.Length -gt 4000) { $say = $say.Substring(0, 2500) + "`n…（中間省略 $cut 字，全文在 last message 檔）…`n" + $say.Substring($say.Length - 1000) }
+    Write-Output 'worker 自述（原文，未經核對；開頭寫已完成，後面仍可能有缺項）：'
+    foreach ($l in ($say -split "`n")) { Write-Output ('  | ' + $l) }
+  }
+  foreach ($l in $changeLines) { Write-Output $l }
+  Write-Output ('worker 規則：' + $rulesState + $(if ($SingleAgent) { '；限定單人執行（已傳 --no-subagents）' } else { '' }))
+  Write-Output '還沒驗：驗收條件、測試結果，以及 worker 的說法是否屬實。本腳本都沒有檢查。'
 } else {
   # 非零：原樣傳回退出碼，並附上本次有沒有最終回覆，以及 codex 自己的錯誤行。
   [Console]::Error.WriteLine("codex-exec: codex exited [$code]. transcript: $log" + (Get-TranscriptNote) +
     " ; last message: " + $lastNote + $staleNote + (Get-CodexErrorNote $stderrText))
+  foreach ($l in $changeLines) { [Console]::Error.WriteLine($l) }
 }
 exit $code

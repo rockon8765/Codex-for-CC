@@ -29,12 +29,12 @@ gate 只檢查諮詢憑證的時效與 repo 綁定：它不讀裁決、不驗證
 1. **不可逆動作前先諮詢**（commit／push／deploy／刪除；不確定算不算不可逆 → 先問）。節奏與簡報見 §3.5。
 2. **Codex 回 `BLOCK` 就不做，並回報使用者。** 憑證是諮詢收據、不是動作授權：`BLOCK:` 一樣會鑄造憑證並解鎖 20 分鐘。首行不合格式也視為 BLOCK（§3.5）。
 3. **攔不到不等於允許。** matcher 沒列到的內建工具（例如跨 session 外發的 `SendMessage`）與已放行程序內部衍生的動作（test runner 的子程序、shell／MCP 自己再呼叫的東西）不會進 hook；會改變狀態就照第 1 條先諮詢。
-4. **每一步只有一個 worker pool 寫檔。** 預設 Codex 寫程式；Claude 的 Workflow agents 與子代理只做不寫檔的研究、規劃、審查（§5）。
+4. **每一步只有一個 worker pool 寫檔。** 預設 Codex 寫程式，worker 可以自己開子代理分工，但同一個檔案只由一個代理寫；要限定單人執行，派工帶 `-SingleAgent`。Claude 的 Workflow agents 與子代理只做不寫檔的研究、規劃、審查（§5）。
 5. **子代理不呼叫 Codex。** Workflow／subagent 不跑 `codex-consult.ps1`／`codex-exec.ps1`；被 gate 擋下時回報主線就停手，由主線統一諮詢與派工，也不自行關模式或改白名單。子代理要跑 build／verify 同樣交給主線。
-6. **Codex 交回後一定 review**（正確性／符合 spec／安全），不合格退回重做。先核對 worker 最終回覆（`_last.txt`）、`git status`（含未追蹤與已 staged 的檔）與完整變更集合，再逐條驗收 AC；驗收證據不足時補讀相關檔案或逐字稿。`codex-exec` 回非零碼（特別是 exit 46）時結果不明，worker 可能已經改檔：先核對上述狀態與外部狀態，不自動重派。派工失敗就退回重派或回報使用者；未經使用者同意，Claude 不接手實作。
+6. **Codex 交回後一定 review**（正確性／符合 spec／安全），不合格退回重做（先看重派上限，見續行規則）。`exec OK` 只代表程序跑完，不代表任務完成。先核對 worker 最終回覆全文（`_last.txt`）、`git status`（含未追蹤與已 staged 的檔）與完整變更集合，再逐條驗收 AC；非 git 目錄改用摘要的檔案變動清單，直接打開檔案核對（orchestration §3「交回後怎麼核對」）；驗收證據不足時補讀相關檔案或逐字稿。`codex-exec` 回非零碼（特別是 exit 46）時結果不明，worker 可能已經改檔：先核對上述狀態與外部狀態，不自動重派。派工失敗就退回重派或回報使用者；未經使用者同意，Claude 不接手實作。
 
 ## 續行規則
-在已授權範圍內持續完成可獨立進行的工作，直到驗收與回寫完成。背景執行中（consult 逾時轉背景、exec 派工）不重派、不宣告完成，等完成通知。遇到 BLOCK、必要授權缺失或執行結果不明時，依例外程序處理：BLOCK 與授權缺失 → 回報使用者；結果不明 → 核心規則第 6 條；被 gate 擋下 → 下方「被擋時」。
+在已授權範圍內持續完成可獨立進行的工作，直到驗收與回寫完成。背景執行中（consult 逾時轉背景、exec 派工）不重派、不宣告完成，等完成通知。沒等到派工的完成通知、中止了派工，或要重派之前，先照 orchestration「失敗 runbook」確認已停工、沒超過重派上限。遇到 BLOCK、必要授權缺失或執行結果不明時，依例外程序處理：BLOCK 與授權缺失 → 回報使用者；結果不明 → 核心規則第 6 條；被 gate 擋下 → 下方「被擋時」。
 
 ## 指令速查
 用 PowerShell 工具直接呼叫腳本（不要用 Bash 包 `powershell -Command`）。簡報用 Write 工具寫進 scratchpad，再以 `-PromptFile` 傳入（inline `-Prompt` 已 deprecated）。`-Dir` 給專案根的絕對路徑，與 `-Scope` 同一根。鑄憑證的諮詢，簡報結尾要求最終回覆第一行是 `ALLOW: <理由>` 或 `BLOCK: <理由>`。

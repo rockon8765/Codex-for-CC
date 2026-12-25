@@ -408,7 +408,9 @@ try {
     $r = Invoke-Sut $mode $P $cwdA -BriefArg "rel-brief.md" -Cd $cwdB
     $ctx = "rc=" + $r.Code + " stdin=" + $r.Stdin + " out=" + $r.Out + " err=" + $r.Err
     Check "$mode J0 stub 恰跑一次" ($r.Ran -eq 1) ("Ran=" + $r.Ran + " " + $ctx)
-    Check "$mode J1 stub 收到目前位置的簡報" ($r.Stdin -ceq "BRIEF-IN-PWD`n") $ctx
+    # exec 會在簡報前面自動附上 worker 規則（exec-report.tests.ps1 守內容），所以只比結尾。
+    $stdinOk = $(if ($mode -eq 'exec') { $r.Stdin.EndsWith("`n`nBRIEF-IN-PWD`n", [StringComparison]::Ordinal) } else { $r.Stdin -ceq "BRIEF-IN-PWD`n" })
+    Check "$mode J1 stub 收到目前位置的簡報" $stdinOk $ctx
     $r = Invoke-Sut $mode $P $cwdA -BriefArg "no-such-brief.md" -Cd $cwdB
     $ctx = "rc=" + $r.Code + " stdin=" + $r.Stdin + " out=" + $r.Out + " err=" + $r.Err
     Check "$mode J2 找不到簡報 rc≠0" ($r.Code -ne 0) $ctx

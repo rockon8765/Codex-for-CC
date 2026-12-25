@@ -104,7 +104,7 @@ jobs:
         run: >-
           ./.github/scripts/windows-ci.ps1 -Action Run -Name suite-repo -Exe pwsh
           -ArgList @('-NoProfile', '-File', (Join-Path $env:SKILL_TESTS 'run-windows-suite.ps1'), '-Mode', 'repo')
-          -Require @('^SUITE_RESULT=OK$', '^run-windows-suite \[mode=repo\]: entries=20 ran=20 skipped=0 fail=0$')
+          -Require @('^SUITE_RESULT=OK$', '^run-windows-suite \[mode=repo\]: entries=22 ran=22 skipped=0 fail=0$')
           -Forbid @('^FAIL  ')
 
       # 2026-10-14 本機實測：以 Windows PowerShell 5.1 當 runner host 時，舊版 run-windows-suite.ps1
@@ -115,7 +115,7 @@ jobs:
         run: >-
           ./.github/scripts/windows-ci.ps1 -Action Run -Name suite-runner-winps51-smoke -Exe powershell
           -ArgList @('-NoProfile', '-File', (Join-Path $env:SKILL_TESTS 'run-windows-suite.ps1'), '-Mode', 'repo', '-Filter', 'gate-cases')
-          -Require @('^gate-cases\s+OK\s', '^run-windows-suite \[mode=repo\]: entries=20 ran=1 skipped=0 fail=0$', '^SUITE_RESULT=FILTERED')
+          -Require @('^gate-cases\s+OK\s', '^run-windows-suite \[mode=repo\]: entries=22 ran=1 skipped=0 fail=0$', '^SUITE_RESULT=FILTERED')
           -Forbid @('^FAIL  ')
 
       - name: 變異注入：8.3 短名（拿掉 realpath，class-b-8dot3 必須變紅）

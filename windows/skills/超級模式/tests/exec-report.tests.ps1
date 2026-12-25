@@ -1,0 +1,342 @@
+﻿# exec-report.tests.ps1 -- Windows：codex-exec.ps1 的派工基準、收工摘要、worker 規則與 -SingleAgent（2026-12-25）。
+#
+# 守的規則：
+#   - exec OK 之後另起幾行，分開講：程序跑完了、worker 自己怎麼說、檔案實際變了什麼、還有什麼沒驗。
+#     worker 說沒完成也不改退出碼；worker 的話每行有「  | 」前綴，冒充不了腳本自己的行。
+#   - 基準在呼叫 codex **之前**就寫進逐字稿（stub 在執行當下把逐字稿複製一份出來比對；另有強殺案）。
+#   - git 目錄：HEAD＋status，派工前就髒的檔再被改也要看得到；不得寫進 .git。非 git：檔案清單。
+#   - 超出上限、忽略的檔、連結、只比大小時間的檔都要明說沒比對到。基準失敗只印「無基準」，不改退出碼。
+#   - worker 規則自動接在簡報前面，可關；規則檔不存在時警告並照原簡報派工。
+#   - -SingleAgent 才傳 --no-subagents；CLI 不支援時不得派工。
+#   - 執行中查得到命令列含本次 _last.txt 的程序（orchestration「失敗 runbook」靠它判斷還在不在跑）。
+# 沒開新選項時的 argv 與摘要行尾由 project-root-marker.tests.ps1 守，這裡不重複。
+# 不涵蓋：列檔／雜湊／git 的逾時、雲端未下載的檔、真的 codex。
+#
+# 用法：pwsh -NoProfile -File exec-report.tests.ps1 [-Shell pwsh|powershell] [-ExecSut <codex-exec.ps1>]
+#   -ExecSut 只給牙齒檢查用（對舊版跑應該要紅）。
+# ⚠️ 隔離與 project-root-marker.tests.ps1 相同：child 的 USERPROFILE 指向暫存家目錄，接縫一律指向 stub。
+
+param(
+  [ValidateSet('pwsh', 'powershell')]
+  [string]$Shell = $(if ($PSVersionTable.PSEdition -eq 'Core') { 'pwsh' } else { 'powershell' }),
+  [string]$ExecSut = ''
+)
+
+$ErrorActionPreference = 'Stop'
+$script:pass = 0
+$script:fail = 0
+$script:failed = @()
+$CHILD_TIMEOUT_MS = 60000
+$utf8 = New-Object System.Text.UTF8Encoding $false
+
+function Read-Text([string]$path) { if (Test-Path -LiteralPath $path) { return [System.IO.File]::ReadAllText($path, $utf8) }; return '' }
+function Write-Utf8([string]$path, [string]$text) {
+  $dir = [System.IO.Path]::GetDirectoryName($path)
+  if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+  [System.IO.File]::WriteAllText($path, $text, $utf8)
+}
+function Check([string]$name, [bool]$cond, [string]$detail) {
+  if ($cond) { $script:pass++; return }
+  $script:fail++; $script:failed += $name
+  Write-Output ("  FAIL  " + $name + $(if ($detail) { "`n        " + $detail } else { "" }))
+}
+function Test-Has([string]$hay, [string]$needle) { return $hay.Contains($needle) }
+function Test-Line([string]$text, [string]$line) { return (@($text -split "`r?`n") -ccontains $line) }
+
+$here = Split-Path -Parent $MyInvocation.MyCommand.Path
+if (-not $ExecSut) { $ExecSut = Join-Path $here "..\scripts\codex-exec.ps1" }
+if (-not (Test-Path -LiteralPath $ExecSut -PathType Leaf)) { Write-Output "找不到受測腳本：$ExecSut"; exit 2 }
+$ExecSut = (Resolve-Path -LiteralPath $ExecSut).Path
+$nodeCmd = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+$gitCmd = Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+if (-not $nodeCmd -or -not $gitCmd) { Write-Output "PREREQ-MISSING: 本測試需要 PATH 上有 node 與 git。這是 hard fail，不是 skip。"; exit 3 }
+
+$root = Join-Path ([System.IO.Path]::GetTempPath()) ("xrep-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+New-Item -ItemType Directory -Path $root -Force | Out-Null
+$root = (Resolve-Path -LiteralPath $root).ProviderPath
+$fakeHome = Join-Path $root "home"
+New-Item -ItemType Directory -Path (Join-Path $fakeHome ".claude") -Force | Out-Null
+$logDir = Join-Path $fakeHome ".claude\super-mode-logs"
+$BRIEF = "測試簡報第一行`n第二行`n"
+$brief = Join-Path $root "brief.md"; Write-Utf8 $brief $BRIEF
+$argvFile = Join-Path $root "argv.json"
+$trace = Join-Path $root "trace.txt"
+$stdinFile = Join-Path $root "stdin.txt"
+$atCall = Join-Path $root "log-at-call.txt"
+$lastSrc = Join-Path $root "last-src.txt"
+$worker = Join-Path $root "worker.js"
+
+# stub codex：--help 印說明；其餘先把「此刻的逐字稿」複製出來，再在 -C 目錄執行 worker.js（各案自己寫），最後寫最終回覆。
+$dumpJs = Join-Path $root "stub.js"
+Write-Utf8 $dumpJs @'
+'use strict';
+const fs = require('fs');
+const argv = process.argv.slice(2);
+if (argv.includes('--help')) {
+  fs.appendFileSync(process.env.XR_TRACE, 'HELP\n');
+  process.stdout.write('Options:\n      --subagents\n' + (process.env.XR_OLD_CLI ? '' : '      --no-subagents\n          Disable subagent tools\n'));
+  process.exit(0);
+}
+const last = argv[argv.indexOf('--output-last-message') + 1];
+fs.writeFileSync(process.env.XR_ARGV, JSON.stringify(argv), 'utf8');
+fs.writeFileSync(process.env.XR_STDIN, fs.readFileSync(0));
+fs.copyFileSync(last.replace(/_last\.txt$/, '.txt'), process.env.XR_ATCALL);
+process.chdir(argv[argv.indexOf('-C') + 1]);
+require(process.env.XR_WORKER);
+const text = fs.readFileSync(process.env.XR_LAST, 'utf8');
+if (text) fs.writeFileSync(last, text, 'utf8');
+process.stdout.write('STDOUT-ECHO\n');
+process.exitCode = Number(process.env.XR_EXIT || 0);
+fs.appendFileSync(process.env.XR_TRACE, 'RAN\n');
+if (process.env.XR_HANG) setTimeout(() => {}, 45000);
+'@
+$fakeCodex = Join-Path $root "fake-codex.cmd"
+"@echo off`r`n`"%XR_NODE%`" `"%XR_JS%`" %*`r`nexit /b %ERRORLEVEL%`r`n" | Set-Content -LiteralPath $fakeCodex -Encoding ascii -NoNewline
+
+$wrapper = Join-Path $root "wrapper.ps1"
+[System.IO.File]::WriteAllText($wrapper, @'
+if ($env:XR_STRICT) { $ErrorActionPreference = 'Stop'; $WarningPreference = 'Stop'; $PSNativeCommandUseErrorActionPreference = $true }
+$ht = @{ Dir = $env:XR_DIR; PromptFile = $env:XR_BRIEF }
+if (-not $env:XR_LOUD) { $ht['Quiet'] = $true }
+if ($env:XR_SCHEMA) { $ht['SchemaFile'] = $env:XR_SCHEMA }
+if ($env:XR_OUTFILE) { $ht['OutFile'] = $env:XR_OUTFILE }
+if ($env:XR_NORULES) { $ht['NoWorkerRules'] = $true }
+if ($env:XR_SOLO) { $ht['SingleAgent'] = $true }
+if ($env:XR_BADTEMP) { $env:TEMP = $env:XR_BADTEMP; $env:TMP = $env:XR_BADTEMP }
+& $env:XR_TARGET @ht
+exit $LASTEXITCODE
+'@, (New-Object System.Text.UTF8Encoding $true))
+
+# 受測腳本的改版副本：$limit 換掉檔數上限；沒有 $withRules 時旁邊不放規則檔。
+function New-SutCopy([string]$name, [int]$limit, [bool]$withRules) {
+  $dir = Join-Path $root $name
+  $src = [System.IO.File]::ReadAllText($ExecSut, $utf8)
+  if ($limit) {
+    $from = '$BASE_MAX_FILES = 20000'
+    if (($src.Length - $src.Replace($from, '').Length) -ne $from.Length) { throw "改不到上限常數：$from" }
+    $src = $src.Replace($from, '$BASE_MAX_FILES = ' + $limit)
+  }
+  New-Item -ItemType Directory -Path (Join-Path $dir "scripts") -Force | Out-Null
+  [System.IO.File]::WriteAllText((Join-Path $dir "scripts\codex-exec.ps1"), $src.TrimStart([char]0xFEFF), (New-Object System.Text.UTF8Encoding $true))
+  if ($withRules) { Write-Utf8 (Join-Path $dir "references\worker-rules.md") "# 規則副本`n" }
+  return (Join-Path $dir "scripts\codex-exec.ps1")
+}
+
+function Start-Sut([hashtable]$o) {
+  Remove-Item -LiteralPath $argvFile, $trace, $stdinFile, $atCall -Force -ErrorAction SilentlyContinue
+  if (Test-Path -LiteralPath $logDir) { Remove-Item -LiteralPath $logDir -Recurse -Force }
+  Write-Utf8 $worker $(if ($o.Worker) { "const fs=require('fs');`n" + $o.Worker } else { "" })
+  Write-Utf8 $lastSrc $(if ($o.ContainsKey('Last')) { $o.Last } else { "已完成`n" })
+  $env:XR_TARGET = $(if ($o.Sut) { $o.Sut } else { $ExecSut })
+  $env:XR_DIR = $o.Dir; $env:XR_BRIEF = $brief
+  $env:XR_LOUD = $o.Loud; $env:XR_SCHEMA = $o.Schema; $env:XR_OUTFILE = $o.OutFile
+  $env:XR_NORULES = $o.NoRules; $env:XR_SOLO = $o.Solo; $env:XR_OLD_CLI = $o.OldCli
+  $env:XR_STRICT = $o.Strict; $env:XR_HANG = $o.Hang; $env:XR_EXIT = $o.Exit; $env:XR_BADTEMP = $o.BadTemp
+  $script:so = Join-Path $root "o.txt"; $script:se = Join-Path $root "e.txt"
+  $oldHome = $env:USERPROFILE
+  $env:USERPROFILE = $fakeHome
+  try {
+    $pr = Start-Process -FilePath $Shell -ArgumentList ('-NoProfile -File "' + $wrapper + '"') -WorkingDirectory $root -NoNewWindow -PassThru `
+      -RedirectStandardOutput $script:so -RedirectStandardError $script:se
+    $null = $pr.Handle
+    return $pr
+  }
+  finally { $env:USERPROFILE = $oldHome }
+}
+function Get-Log { return (Read-Text (@(Get-ChildItem -LiteralPath $logDir -Filter 'codex_exec_*.txt' -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike '*_last.txt' })[0].FullName)) }
+function Invoke-Sut([hashtable]$o) {
+  $pr = Start-Sut $o
+  if (-not $pr.WaitForExit($CHILD_TIMEOUT_MS)) { try { $pr.Kill() } catch {}; return @{ Code = -999; Out = ''; Err = 'TIMEOUT'; Ran = -1; Help = -1; Argv = @(); Stdin = ''; Log = ''; AtCall = ''; Ctx = 'TIMEOUT' } }
+  $t = @((Read-Text $trace) -split "`r?`n")
+  $argv = @()
+  $json = Read-Text $argvFile
+  if ($json) { $parsed = ConvertFrom-Json -InputObject $json; $argv = @($parsed | ForEach-Object { [string]$_ }) }
+  $r = @{ Code = $pr.ExitCode; Out = (Read-Text $script:so); Err = (Read-Text $script:se); Ran = @($t -eq 'RAN').Count; Help = @($t -eq 'HELP').Count
+    Argv = $argv; Stdin = (Read-Text $stdinFile); AtCall = (Read-Text $atCall); Log = $(if (Test-Path -LiteralPath $logDir) { Get-Log } else { '' }) }
+  $r.Ctx = 'rc=' + $r.Code + ' ran=' + $r.Ran + ' out=' + $r.Out + ' err=' + $r.Err
+  return $r
+}
+function Invoke-Git([string]$dir) {
+  $null = & $gitCmd.Source -C $dir -c user.name=t -c user.email=t@example.invalid -c core.autocrlf=false @args 2>&1
+  if ($LASTEXITCODE -ne 0) { throw ('git ' + ($args -join ' ') + ' 失敗') }
+}
+function New-Dir([string]$name) { $d = Join-Path $root $name; New-Item -ItemType Directory -Path $d -Force | Out-Null; return $d }
+
+try {
+  $env:SUPER_MODE_CODEX_CMD = $fakeCodex; $env:SUPER_MODE_CODEX_CMD_EXEC = $fakeCodex
+  $env:XR_NODE = $nodeCmd.Source; $env:XR_JS = $dumpJs; $env:XR_TRACE = $trace; $env:XR_ARGV = $argvFile
+  $env:XR_STDIN = $stdinFile; $env:XR_ATCALL = $atCall; $env:XR_WORKER = $worker; $env:XR_LAST = $lastSrc
+
+  $probe = Join-Path $root "probe.ps1"
+  [System.IO.File]::WriteAllText($probe, 'try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false } catch {}; $PSVersionTable.PSEdition; $env:USERPROFILE', (New-Object System.Text.UTF8Encoding $true))
+  $oldHome = $env:USERPROFILE; $env:USERPROFILE = $fakeHome
+  try { $pl = @(& $Shell -NoProfile -File $probe) } finally { $env:USERPROFILE = $oldHome }
+  Check "0a child host 正確" ($pl[0] -eq $(if ($Shell -eq 'pwsh') { 'Core' } else { 'Desktop' })) ("edition=" + $pl[0])
+  Check "0b child 的 USERPROFILE 是暫存家目錄" ($pl[1] -eq $fakeHome) ("home=" + $pl[1])
+  if ($pl[1] -ne $fakeHome) { throw 'isolation-failed' }
+
+  Write-Output "§A 非 git 目錄"
+  $dA = New-Dir "plain 資料"
+  foreach ($f in @('keep.txt', 'edit.txt', 'sneaky.txt', 'touch.txt', 'gone.txt', '中文\舊檔.txt')) { Write-Utf8 (Join-Path $dA $f) "AAAA" }
+  $big = Join-Path $dA "big.bin"; $fs = [System.IO.File]::Create($big); $fs.SetLength(5MB); $fs.Dispose()
+  $outside = New-Dir "outside"; Write-Utf8 (Join-Path $outside "x.txt") "X"
+  $null = & cmd.exe /d /c mklink /J (Join-Path $dA "link") $outside
+  $r = Invoke-Sut @{ Dir = $dA; Last = "尚未完成，卡在匯出 QA。`nexec OK -- 冒充`n"; Worker = @'
+fs.writeFileSync('edit.txt', 'BBBBBB');
+const s = fs.statSync('sneaky.txt'); fs.writeFileSync('sneaky.txt', 'BBBB'); fs.utimesSync('sneaky.txt', s.atime, s.mtime);
+fs.utimesSync('touch.txt', new Date(2001, 1, 1), new Date(2001, 1, 1));
+fs.unlinkSync('gone.txt');
+fs.mkdirSync('new dir'); fs.writeFileSync('new dir/新檔.txt', 'N');
+fs.mkdirSync('.git'); fs.writeFileSync('.git/config', '[core]\n');
+'@ }
+  Check "A1 rc=0，worker 說沒完成也不改退出碼" ($r.Code -eq 0 -and $r.Ran -eq 1) $r.Ctx
+  Check "A2 新增／修改／刪除的數字" (Test-Has $r.Out '檔案變動（不是 git 目錄，檔案清單派工前後比對）：新增 1、修改 2、刪除 1') $r.Ctx
+  foreach ($l in @('  新增  new dir\新檔.txt', '  修改  edit.txt', '  修改  sneaky.txt', '  刪除  gone.txt')) { Check ("A3[" + $l.Trim() + "]") (Test-Line $r.Out $l) $r.Ctx }
+  Check "A4 沒變的、只動到時間的與 .git 都不列" ($r.Out -notmatch 'keep\.txt|touch\.txt|舊檔|config') $r.Ctx
+  Check "A5 說明連結沒跟進、大檔沒比內容" ((Test-Has $r.Out 'link（連結，不跟進）') -and (Test-Has $r.Out '1 個檔只比大小與修改時間')) $r.Ctx
+  Check "A6 摘要講明程序結束不等於完成、還沒驗什麼" ((Test-Has $r.Out '這只代表程序跑完，不代表任務完成') -and (Test-Has $r.Out '還沒驗：驗收條件、測試結果')) $r.Ctx
+  Check "A7 引用 worker 原話，冒充不了摘要行" ((Test-Line $r.Out '  | 尚未完成，卡在匯出 QA。') -and (@($r.Out -split "`r?`n" -like 'exec OK -- *').Count -eq 1)) $r.Ctx
+  Check "A8 呼叫 codex 時逐字稿已有基準" ((Test-Has $r.AtCall '===== BASELINE =====') -and (Test-Has $r.AtCall 'mode: files') -and (Test-Has $r.AtCall 'gone.txt') -and (Test-Has $r.AtCall '中文\舊檔.txt')) ("atCall=" + $r.AtCall)
+  Check "A9 執行中沒有 STDERR 段，結束後才有，CHANGES 在它後面" ((-not (Test-Has $r.AtCall '===== STDERR =====')) -and ($r.Log.IndexOf('===== STDERR =====') -gt 0) -and ($r.Log.IndexOf('===== CHANGES =====') -gt $r.Log.IndexOf('===== STDERR ====='))) ("log=" + $r.Log)
+  Check "A10 stderr 開頭給出逐字稿路徑" ($r.Err -match 'codex-exec: 開始派工 -- transcript: .*codex_exec_\d{8}_\d{6}_[0-9a-f]{6}\.txt') $r.Ctx
+  $r = Invoke-Sut @{ Dir = $dA }
+  Check "A11 沒有變動時照實說" (Test-Has $r.Out '比對範圍內沒有變動') $r.Ctx
+
+  Write-Output "§B git 目錄"
+  $dB = New-Dir "repo"
+  Invoke-Git $dB init -q
+  foreach ($f in @('a.txt', 'dirty.txt', 'same.txt', 'del.txt', '中文 檔.txt')) { Write-Utf8 (Join-Path $dB $f) "one`n" }
+  Write-Utf8 (Join-Path $dB ".gitignore") "*.log`nignored/`n"
+  Invoke-Git $dB add -A
+  Invoke-Git $dB commit -q -m init
+  $head1 = (& $gitCmd.Source -C $dB rev-parse HEAD)
+  foreach ($f in @('dirty.txt', 'same.txt')) { Write-Utf8 (Join-Path $dB $f) "two`n" }
+  Write-Utf8 (Join-Path $dB "untracked.txt") "u"; Write-Utf8 (Join-Path $dB "stay.txt") "s"; Write-Utf8 (Join-Path $dB "x.log") "1"
+  $snap = { (@(Get-ChildItem -LiteralPath (Join-Path $dB ".git") -Recurse -File -Force | Sort-Object FullName | ForEach-Object { $_.FullName + '|' + $_.Length + '|' + $_.LastWriteTimeUtc.Ticks }) -join "`n") }
+  $before = & $snap
+  $r = Invoke-Sut @{ Dir = $dB; Worker = @'
+fs.writeFileSync('a.txt', 'changed\n'); fs.writeFileSync('dirty.txt', 'six\n'); fs.unlinkSync('del.txt');
+fs.writeFileSync('中文 檔.txt', 'x\n'); fs.unlinkSync('untracked.txt'); fs.mkdirSync('d'); fs.writeFileSync('d/new.txt', 'n'); fs.writeFileSync('x.log', '2');
+'@ }
+  Check "B1 rc=0，用 git 比對" ($r.Code -eq 0 -and (Test-Has $r.Out '檔案變動（git status 派工前後比對）：新增 1、修改 3、刪除 2')) $r.Ctx
+  foreach ($l in @('  新增  d/new.txt', '  修改  a.txt', '  修改  中文 檔.txt', '  修改  dirty.txt（派工前就有未提交的變更）', '  刪除  del.txt', '  刪除  untracked.txt')) { Check ("B2[" + $l.Trim() + "]") (Test-Line $r.Out $l) $r.Ctx }
+  Check "B3 派工前就髒、這次沒動的不列" ($r.Out -notmatch 'same\.txt|stay\.txt') $r.Ctx
+  Check "B4 說明忽略的檔沒比對，也不列它" ((Test-Has $r.Out '.gitignore 忽略的檔') -and ($r.Out -notmatch 'x\.log')) $r.Ctx
+  Check "B5 基準記了 HEAD 與 status" ((Test-Has $r.AtCall ('HEAD: ' + $head1)) -and ($r.AtCall -match '(?m)^\?\?\t.*\tuntracked\.txt\r?$') -and ($r.AtCall -match '(?m)^ M\t.*\tdirty\.txt\r?$')) ("atCall=" + $r.AtCall)
+  Check "B6 沒有寫進 .git" ((& $snap) -ceq $before) '.git 底下的檔案變了'
+  $env:XR_GIT = $gitCmd.Source
+  $r = Invoke-Sut @{ Dir = $dB; Worker = "require('child_process').execFileSync(process.env.XR_GIT, ['-c','user.name=t','-c','user.email=t@example.invalid','commit','-qam','by worker']);" }
+  Check "B7 worker 自己 commit 看得出來" (($r.Out -match "HEAD 改變  $head1 → [0-9a-f]{40}") -and (Test-Line $r.Out '  不再是未提交變更（改回 HEAD 或已 commit）  a.txt')) $r.Ctx
+  $dIg = Join-Path $dB "ignored\work"; Write-Utf8 (Join-Path $dIg "f.txt") "1"
+  $r = Invoke-Sut @{ Dir = $dIg; Worker = "fs.writeFileSync('g.txt','2');" }
+  Check "B8 工作目錄整個被忽略 ⇒ 改用檔案清單" ((Test-Has $r.Out '（工作目錄被 .gitignore 忽略，檔案清單') -and (Test-Line $r.Out '  新增  g.txt')) $r.Ctx
+  $dBad = New-Dir "badgit"; Write-Utf8 (Join-Path $dBad ".git") "gitdir: C:\nonexistent`n"
+  $r = Invoke-Sut @{ Dir = $dBad; Worker = "fs.writeFileSync('g.txt','2');" }
+  Check "B9 git 用不了 ⇒ 改用檔案清單並說明" ((Test-Has $r.Out '（git 用不了，檔案清單') -and (Test-Line $r.Out '  新增  g.txt')) $r.Ctx
+  $r = Invoke-Sut @{ Dir = $dB; Strict = '1'; Exit = '7'; Worker = "fs.writeFileSync('late.txt','2');" }
+  Check "B10 呼叫端 preference 全設 Stop，退出碼仍原樣 7" ($r.Code -eq 7 -and -not (Test-Has $r.Out 'exec OK')) $r.Ctx
+  Check "B11 失敗時檔案變動印在 stderr" ((Test-Has $r.Err '新增  late.txt') -and -not (Test-Has $r.Out '檔案變動')) $r.Ctx
+  Invoke-Git $dB reset -q --hard
+  Write-Utf8 (Join-Path $dB "same.txt") "three`n"
+  $r = Invoke-Sut @{ Dir = $dB; Worker = "const g=(...a)=>require('child_process').execFileSync(process.env.XR_GIT,a); g('add','same.txt'); g('mv','a.txt','moved.txt');" }
+  Check "B12 更名列出來源" (Test-Line $r.Out '  更名或複製  a.txt → moved.txt') $r.Ctx
+  Check "B13 內容沒變、只被 git add ⇒ 不說成修改" ((Test-Line $r.Out '  只有 git 狀態改變（ M → M ）  same.txt') -and (Test-Has $r.Out '新增 0、修改 0、刪除 0、其他 2')) $r.Ctx
+
+  Write-Output "§C 上限與無基準"
+  $small = New-SutCopy "sut-small" 5 $true
+  $dC = New-Dir "many"
+  foreach ($i in 1..10) { Write-Utf8 (Join-Path $dC "raw\r$i.txt") "r" }
+  Write-Utf8 (Join-Path $dC "top.txt") "t"; Write-Utf8 (Join-Path $dC "z\s.txt") "s"
+  $r = Invoke-Sut @{ Dir = $dC; Sut = $small; Worker = "fs.writeFileSync('raw/hidden.txt','h'); fs.writeFileSync('z/seen.txt','h'); for (let i = 1; i <= 8; i++) fs.unlinkSync('raw/r' + i + '.txt');" }
+  # worker 刪到 raw 放得下了：派工前沒記的資料夾，收工後也不能拿來比，否則裡面的舊檔全變成「新增」。
+  Check "C1 放不下的資料夾跳過，其他照比" ((Test-Has $r.Out '新增 1、修改 0、刪除 0') -and (Test-Line $r.Out '  新增  z\seen.txt')) $r.Ctx
+  Check "C2 明說哪裡沒比對到" (Test-Has $r.Out '沒比對到：1 個資料夾：raw（檔案數超過上限 5）') $r.Ctx
+  $dFlat = New-Dir "flat"; foreach ($i in 1..6) { Write-Utf8 (Join-Path $dFlat "r$i.txt") "r" }
+  $r = Invoke-Sut @{ Dir = $dFlat; Sut = $small }
+  Check "C3 頂層就超過 ⇒ 無基準，照樣派工" ($r.Code -eq 0 -and $r.Ran -eq 1 -and (Test-Has $r.Out '檔案變動：無基準（工作目錄頂層檔案數超過上限 5）') -and (Test-Has $r.AtCall '無基準：')) $r.Ctx
+  $r = Invoke-Sut @{ Dir = [System.IO.Path]::GetPathRoot($root) }
+  Check "C4 磁碟根 ⇒ 無基準，照樣派工" ($r.Code -eq 0 -and $r.Ran -eq 1 -and (Test-Has $r.Out '無基準（工作目錄是磁碟根')) $r.Ctx
+
+  Write-Output "§D 摘要的其他形式"
+  $dD = New-Dir "plainD"
+  $r = Invoke-Sut @{ Dir = $dD; Last = ('HEAD-MARK' + ('x' * 6000) + 'TAIL-MARK') }
+  Check "D1 太長時留頭尾並說明省略" ((Test-Has $r.Out 'HEAD-MARK') -and (Test-Has $r.Out 'TAIL-MARK') -and (Test-Has $r.Out '中間省略 2518 字')) ("len=" + $r.Out.Length)
+  $schema = Join-Path $root "s.json"; Write-Utf8 $schema '{}'
+  $r = Invoke-Sut @{ Dir = $dD; Schema = $schema; Last = '{"k":"JSONBODY"}' }
+  Check "D2 -SchemaFile 不引用 JSON，只指路" (($r.Code -eq 0) -and (Test-Has $r.Out '最終回覆是 JSON') -and -not (Test-Has $r.Out 'JSONBODY')) $r.Ctx
+  $r = Invoke-Sut @{ Dir = $dD; Loud = '1'; Last = 'LOUDBODY' }
+  Check "D3 沒帶 -Quiet 時照舊逐行輸出、不重複引用" ((Test-Line $r.Out 'STDOUT-ECHO') -and (Test-Has $r.Out '見上方輸出') -and -not (Test-Has $r.Out 'LOUDBODY')) $r.Ctx
+  $r = Invoke-Sut @{ Dir = $dD; Last = ''; Worker = "fs.writeFileSync('half.txt','2');" }
+  Check "D4 沒有最終回覆 ⇒ 46，檔案變動仍印出" (($r.Code -eq 46) -and (Test-Has $r.Err 'EXEC_LAST_MESSAGE_MISSING') -and (Test-Has $r.Err '新增  half.txt')) $r.Ctx
+  $of = Join-Path $dD "reply.txt"
+  $r = Invoke-Sut @{ Dir = $dD; OutFile = $of }
+  Check "D5 腳本自己寫的 -OutFile 不算 worker 變動" (($r.Code -eq 0) -and (Test-Path -LiteralPath $of) -and (Test-Has $r.Out '比對範圍內沒有變動')) $r.Ctx
+  $r = Invoke-Sut @{ Dir = $dD; Exit = '127'; Worker = "fs.writeFileSync('w127.txt','2');" }
+  Check "D6 codex 自己回 127 ⇒ 照傳，變動仍列出" (($r.Code -eq 127) -and (Test-Has $r.Err '新增  w127.txt') -and -not (Test-Has $r.Err 'EXEC_NATIVE_UNAVAILABLE')) $r.Ctx
+  $r = Invoke-Sut @{ Dir = $dD; Worker = "for (let i=0;i<33;i++) fs.writeFileSync('m'+i+'.txt','2'); fs.chmodSync(process.argv[process.argv.indexOf('--output-last-message') + 1].replace(/_last\.txt$/, '.txt'), 0o444);" }
+  Check "D7 清單寫不進逐字稿 ⇒ 46，不叫人去逐字稿找" (($r.Code -eq 46) -and (Test-Has $r.Err 'EXEC_TRANSCRIPT_FAILED') -and (Test-Has $r.Err '…另外 3 個沒列出，而且清單寫不進逐字稿') -and -not (Test-Has $r.Log '===== CHANGES =====')) $r.Ctx
+  # 收工後雜湊算不出來（逾時、檔案被鎖）只剩大小與時間可比時，要算進「沒比內容」的數字。
+  $fn = [System.Management.Automation.Language.Parser]::ParseFile($ExecSut, [ref]$null, [ref]$null).Find({ param($x) $x -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -eq 'Test-FileChanged' }, $true)
+  $got = $(if ($fn) { & {
+    function Get-FileHashText { return '' }
+    $BASE_HASH_SEC = 10
+    . ([scriptblock]::Create($fn.Extent.Text))
+    $ctx = @{ Sw = [System.Diagnostics.Stopwatch]::StartNew(); Plain = 0 }
+    $changed = Test-FileChanged @{ Len = 4; Hash = 'A'; Ticks = 1 } @{ Len = 4; Hash = ''; Ticks = 1 } 'x' $ctx
+    "$changed/$($ctx.Plain)"
+  } } else { '找不到函式' })
+  Check "D8 收工後算不出雜湊會計入沒比內容" ($got -eq 'False/1') ("got=" + $got)
+
+  Write-Output "§E worker 規則"
+  $r = Invoke-Sut @{ Dir = $dD }
+  Check "E1 規則在前、簡報完整在後" ($r.Stdin.StartsWith('# 超級模式 worker 規則', [StringComparison]::Ordinal) -and $r.Stdin.EndsWith("`n---`n`n" + $BRIEF, [StringComparison]::Ordinal)) ("stdin=" + $r.Stdin)
+  Check "E2 摘要說已附上；預設不傳 --no-subagents、不探測" ((Test-Line $r.Out 'worker 規則：已附上') -and ($r.Argv -cnotcontains '--no-subagents') -and $r.Help -eq 0) $r.Ctx
+  $r = Invoke-Sut @{ Dir = $dD; NoRules = '1' }
+  Check "E3 -NoWorkerRules ⇒ 只送原簡報" (($r.Stdin -ceq $BRIEF) -and (Test-Has $r.Out 'worker 規則：關閉')) ("stdin=" + $r.Stdin + ' ' + $r.Ctx)
+  $r = Invoke-Sut @{ Dir = $dD; Sut = (New-SutCopy "sut-norules" 0 $false) }
+  Check "E4 規則檔不存在 ⇒ 警告、照原簡報派工" (($r.Code -eq 0) -and ($r.Stdin -ceq $BRIEF) -and (Test-Has $r.Err 'EXEC_WORKER_RULES_MISSING') -and (Test-Has $r.Out 'worker 規則：沒附上')) ("stdin=" + $r.Stdin + ' ' + $r.Ctx)
+  $r = Invoke-Sut @{ Dir = $dD; Solo = '1' }
+  $at = [array]::IndexOf($r.Argv, '--no-subagents')
+  Check "E5 -SingleAgent ⇒ 探測一次、傳一次旗標、規則註明單人" (($r.Code -eq 0) -and ($r.Help -eq 1) -and ($r.Ran -eq 1) -and ($at -gt 0) -and ($at -lt [array]::IndexOf($r.Argv, '-C')) -and (@($r.Argv -ceq '--no-subagents').Count -eq 1) -and (Test-Has $r.Stdin '本次限定單人執行') -and (Test-Has $r.Out '；限定單人執行')) ("argv=" + ($r.Argv -join ' ') + ' ' + $r.Ctx)
+  $r = Invoke-Sut @{ Dir = $dD; Solo = '1'; OldCli = '1' }
+  Check "E6 舊版 CLI ⇒ 不派工、講明原因" (($r.Code -ne 0) -and ($r.Code -ne -999) -and ($r.Ran -eq 0) -and (Test-Has $r.Err '--no-subagents')) $r.Ctx
+  $badTemp = Join-Path $root "temp-is-a-file"; Write-Utf8 $badTemp "x"
+  $r = Invoke-Sut @{ Dir = $dD; Solo = '1'; BadTemp = $badTemp }
+  Check "E7 TEMP 壞掉時 -SingleAgent 仍回 46" (($r.Code -eq 46) -and ($r.Ran -eq 0) -and (Test-Has $r.Err 'EXEC_TRANSCRIPT_UNAVAILABLE')) $r.Ctx
+
+  Write-Output "§F 執行中與強殺"
+  $pr = Start-Sut @{ Dir = $dD; Hang = '1' }
+  $sw = [System.Diagnostics.Stopwatch]::StartNew()
+  while (-not (Test-Has (Read-Text $trace) 'RAN') -and $sw.ElapsedMilliseconds -lt 30000) { Start-Sleep -Milliseconds 100 }
+  $argv = ConvertFrom-Json -InputObject (Read-Text $argvFile)
+  $leaf = Split-Path -Leaf ([string]$argv[[array]::IndexOf([object[]]$argv, '--output-last-message') + 1])
+  # 下面會依 $leaf 查程序並結束它們：格式不對就停，免得樣式太寬而動到別人的程序。
+  if ($leaf -notmatch '^codex_exec_\d{8}_\d{6}_[0-9a-f]{6}_last\.txt$') { $pr.Kill(); throw "取不到本次的 _last.txt 檔名：$leaf" }
+  $hits = @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like "*$leaf*" })
+  Check "F1 命令列含 $leaf 的程序查得到" (@($hits | Where-Object { $_.Name -eq 'node.exe' }).Count -eq 1) (($hits | ForEach-Object { $_.Name + ' ' + $_.CommandLine }) -join ' // ')
+  $pr.Kill(); $null = $pr.WaitForExit(5000)
+  $log = Get-Log
+  Check "F2 腳本被強殺後，逐字稿有基準、沒有 STDERR 段" ((Test-Has $log '===== BASELINE =====') -and (Test-Has $log 'mode: files') -and -not (Test-Has $log '===== STDERR =====')) ("log=" + $log)
+  foreach ($h in $hits) { Stop-Process -Id $h.ProcessId -Force -ErrorAction SilentlyContinue }   # 都是本測試啟動的 stub（檔名含本次隨機碼）
+
+  # 案數守衛：只證明沒少跑案。
+  $expected = 55
+  $ran = $script:pass + $script:fail
+  Check "案數守衛：實跑 $expected 案" ($ran -eq $expected) ("實跑=" + $ran)
+}
+catch {
+  $script:fail++; $script:failed += "runner 例外"
+  Write-Output ("  FAIL  runner 丟出例外：" + $_.Exception.Message + ' @ ' + $_.InvocationInfo.ScriptLineNumber)
+}
+finally {
+  Get-ChildItem Env: | Where-Object { $_.Name -like 'XR_*' -or $_.Name -like 'SUPER_MODE_CODEX_CMD*' } | ForEach-Object { Remove-Item -LiteralPath ('Env:' + $_.Name) }
+  # junction 先單獨移除，免得遞迴刪除跟進去。
+  $link = Join-Path $root "plain 資料\link"
+  if (Test-Path -LiteralPath $link) { [System.IO.Directory]::Delete($link) }
+  Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+Write-Output ""
+Write-Output ("exec-report [" + $Shell + "]: pass=" + $script:pass + " fail=" + $script:fail)
+if ($script:fail -gt 0) { Write-Output ("failed: " + ($script:failed -join ', ')); exit 1 }
+exit 0
