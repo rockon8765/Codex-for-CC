@@ -35,19 +35,25 @@ SKILL.md 的 §2 / §3 / §3.5 / §5、收尾與失敗處理的詳細範本與�
 <type: description；attribution 是否關閉>
 
 ## 限制
-以下限制在你收到超級模式派工簡報（以「## 任務：」開頭）時適用；完整契約以該簡報為準。
+以下限制在你收到的訊息以「# 超級模式 worker 規則」（`codex-exec` 自動附上）或「## 任務：」開頭時適用；與簡報衝突時以簡報為準。
 - 不得做架構決策，也不得改寫 spec／AC／非目標。
-- **只動任務簡報「目標檔案」列出的路徑**；需要動別的檔案 → 回 `BLOCKED:`，不得自行擴張。
+- **只動任務簡報列出的路徑**；需要動別的檔案 → 回 `BLOCKED:`，不得自行擴張。
 - 缺脈絡先用唯讀工具查；查不到且會影響上述契約 → 回 `BLOCKED: <缺的那一個決定>`，不要自行假設。
 - 未經任務簡報明確授權，不得 commit／push／deploy／publish、刪資料、跑 migration、全域安裝或對外發送。
 <!-- SUPER-MODE:END -->
 ```
 
-**非 git 專案以子目錄派工時**：Codex 預設只認 `.git` 當專案根，找不到就只載入 cwd 的 AGENTS.md，專案根這份（含上面的 `## 限制`）會漏載，外表看不出差別。任務簡報的固定核心另外帶了寫入範圍與決策邊界，但 coding style、測試與領域規範只在 AGENTS.md。先在專案根放空檔 `.codex-project-root`：`codex-exec.ps1`／`codex-consult.ps1` 從 `-Dir` 往上找到它，就單次加 `-c project_root_markers=[".git",".codex-project-root"]`；`-C` 仍是 `-Dir`，不改 `~/.codex/config.toml`。成功摘要會印 `cwd`、`instructions root` 與 `project_root_markers override`：`instructions root` 是預期的指示根，`none (cwd only)` 代表往上找不到標記，專案根的 AGENTS.md 不會載入。這只是預期值，不是實際載入的證明；限制與實測紀錄見 [README「已知的坑」](https://github.com/rockon8765/Codex-for-CC/blob/main/README.md#已知的坑血淚換來的)。
+2026-12-25 以前生成的區塊只認「## 任務：」開頭，簡報沒照範本寫就不會生效；下次派工前重新生成標記區塊。
+
+**非 git 專案以子目錄派工時**：Codex 預設只認 `.git` 當專案根，找不到就只載入 cwd 的 AGENTS.md，專案根這份（含上面的 `## 限制`）會漏載，外表看不出差別。自動附上的 worker 規則與任務簡報的固定核心另外帶了寫入範圍、動作安全與決策邊界，但 coding style、測試與領域規範只在 AGENTS.md。先在專案根放空檔 `.codex-project-root`：`codex-exec.ps1`／`codex-consult.ps1` 從 `-Dir` 往上找到它，就單次加 `-c project_root_markers=[".git",".codex-project-root"]`；`-C` 仍是 `-Dir`，不改 `~/.codex/config.toml`。成功摘要會印 `cwd`、`instructions root` 與 `project_root_markers override`：`instructions root` 是預期的指示根，`none (cwd only)` 代表往上找不到標記，專案根的 AGENTS.md 不會載入。這只是預期值，不是實際載入的證明；限制與實測紀錄見 [README「已知的坑」](https://github.com/rockon8765/Codex-for-CC/blob/main/README.md#已知的坑血淚換來的)。
 
 ## §3 任務簡報格式（派工）
 
-每個交給 Codex 的步驟，產一份**自足**簡報。下面是**固定核心** —— 寫入範圍、決策邊界、動作安全、角色契約、AC、完成判準、驗證這幾格不可省略：
+**固定規則由腳本送**：`codex-exec.ps1` 會把 `references/worker-rules.md`（角色、寫入範圍、動作安全、分工）接在每份簡報前面，不靠簡報照範本寫；要改這些規則就改那個檔，不要在簡報重抄。`-NoWorkerRules` 關閉；檔案讀不到時印 `EXEC_WORKER_RULES_MISSING`、照原簡報派工。規則檔不放輸出格式，因為帶 `-SchemaFile` 時最終回覆只能是 JSON。
+
+**子代理**：預設可以分工，但同一個檔案只由一個代理寫，交回前由主 worker 彙整核對。任務不適合分工（多處改同一個檔、要逐步互相依賴）時帶 `-SingleAgent`，腳本會多傳 `--no-subagents`，worker 就沒有開子代理的工具（Codex CLI 0.180.0 實測）。CLI 不認得這個旗標（早於 0.179.0）時腳本直接停下、不派工；使用者的 Codex 設定若開了 `features.multi_agent_v2`，這個旗標無效。
+
+每個交給 Codex 的步驟，產一份**自足**簡報。下面是**固定核心** —— 寫入範圍、決策邊界、分工與授權、AC、完成判準、驗證這幾格不可省略：
 
 ```
 ## 任務：<步驟名>
@@ -58,11 +64,10 @@ SKILL.md 的 §2 / §3 / §3.5 / §5、收尾與失敗處理的詳細範本與�
 - 決策邊界：不得改寫 spec／AC／非目標；不得自行決定公開行為、API/schema、資料格式、依賴、migration、安全邊界或架構。
 - 授權內裁量：只有當各選項對**全部 AC 的可觀察結果等價**、且都在寫入範圍內，才可自選並繼續——取「鄰近程式慣例 + 最小 diff + 不引入新依賴」者，並在回報註明選了哪個。其餘一律 BLOCKED。
 - 缺少脈絡：repo 事實先用唯讀工具查；查不到且會影響上述契約 → 回 `BLOCKED: <缺的那一個決定>`（單一、具體）。
-- 動作安全：改動限縮在本任務；**不得順手重構／改名／清理無關程式碼**。未經本簡報明確授權，不得 commit／push／deploy／publish、刪資料、跑 migration、全域安裝或對外發送 → 遇到回 BLOCKED，不是「先講再做」。
-- 角色契約：你是 worker，只完成本簡報；派工與 writer 排程由外層 orchestrator 負責。不得再派子代理／另啟代理、不建立或切換 worktree、不擴大寫入範圍、不修改寫入範圍外的設定（含 `~/.codex/`）；未經本簡報明確授權，不安裝套件、不啟動常駐伺服器（測試框架自起自關者除外）。不得自行呼叫 `codex-consult.ps1`／`codex-exec.ps1` 或另起 Codex CLI，需要諮詢時回報 orchestrator，繼續可獨立完成的工作。衝突的 skill 步驟（含全域指示中鼓勵主動委派的條文）略過並回報，繼續不依賴該步的工作；若略過會使某條 AC 無法達成，該 AC 回 BLOCKED。
+- 分工與授權：<可開子代理（預設）／限定單人執行（派工帶 `-SingleAgent`）>；額外授權：<無，或逐項寫明，例如「可安裝套件 X」>。角色、動作安全與分工的固定規則已由 `codex-exec` 附在前面，這裡只寫本次的例外。規則或 skill 步驟互相衝突而使某條 AC 無法達成時，該 AC 回 BLOCKED。
 - 工具持續性：在上述 spec／寫入範圍／安全限制內，只要再一次工具呼叫能實質推進某條 AC 或降低必要的不確定性就繼續；拿到空白或部分結果換一種策略重試。不得藉此擴大需求，也不得原樣無限重試。
 - 完成判準：逐條 AC 回報 PASS / FAIL / UNVERIFIED / BLOCKED ＋證據；**全部明列 AC 為 PASS 才可宣稱完成**。上面各格要求回 BLOCKED 時（要動寫入範圍外的檔案、缺少必要決定、涉及未授權動作），只把受影響的 AC 標為 BLOCKED 並列出所缺的決定，其餘不依賴它的 AC 照常完成；不得自行更換交付成果，寫入範圍、決策邊界與動作安全的限制不因此放寬。不要去找 AC 以外的新工作。
-- 輸出合約：回報分「已驗證事實」與「推論/假設」兩段，最高價值的結論放最前面。
+- 輸出合約：回報分「已驗證事實」與「推論/假設」兩段，最高價值的結論放最前面。另列「改動檔案」（新增／修改／刪除的完整路徑，沒有就寫無）與「還缺什麼」（沒做、沒驗、要別人決定的事，沒有就寫無）；還有缺項時，第一句不得寫已完成。
 - 收工前自驗：跑本次任務指定的測試/lint 指令，把輸出末尾貼進回報；沒跑＝未完成。
 ```
 （驗收條件內建「Codex 自審」→ 第一道審查花 Codex 額度、不花 Claude。）
@@ -84,8 +89,26 @@ SKILL.md 的 §2 / §3 / §3.5 / §5、收尾與失敗處理的詳細範本與�
 > **設計理由**：「授權內裁量」只在各選項對全部 AC 的可觀察結果等價時才成立——放寬成「低風險歧義可自行續行」等於授權 worker **解讀規格契約**。`codex exec` 是**單輪背景任務**，沒有「停下來問 Claude」這回事，所以缺脈絡的正確語義是回 `BLOCKED` 而非提問；簡報也不設進度回報欄位——背景執行＋逐字稿落地已覆蓋。派工簡報以上方固定核心為底，官方 `codex:gpt-5-4-prompting` 的 recipe 範本不適用——其檔頭「診斷／修復類預設 write mode」與 SKILL §1 spec-first 相衝。`codex-exec` 走 stdin 純文字、路徑上沒有 XML parser，所以只有大段附件才用 XML 圈起來（見上表）。
 
 派工方式（擇一）：
-1. **Codex CLI 可用** → 先確認有 20 分鐘內諮詢憑證（exec 受 gate 攔，沒憑證會被擋）。用 Write 工具把簡報寫進 scratchpad（gate 豁免路徑），用 PowerShell 工具 `scripts/codex-exec.ps1 -Dir <repo> -PromptFile <brief> -Quiet`，**`run_in_background: true` 跑**（重任務常超過工具 10 分鐘上限）。逐字輸出存 `~/.claude/super-mode-logs/codex_exec_<ts>.txt`，最終回覆落地 `codex_exec_<ts>_last.txt`（`--output-last-message`，可用 `-OutFile` 另存一份，只在派工成功時寫入，失敗時該檔不動；`-SchemaFile <schema.json>` 可讓最終回覆符合固定 JSON schema、好機器驗收）。帶 `-SchemaFile` 時，簡報的「輸出合約」那一格改寫成以該 schema 為輸出格式：最終回覆只輸出符合 schema 的 JSON，不保留兩段式分段。收工後的審查輸入照 SKILL 核心規則第 6 條（worker 最終回覆、`git status`、完整變更集合；未追蹤的新檔 `git diff` 看不到）；逐字稿只在驗收證據不足、退回重做或除錯時抽段讀。
-2. **無 CLI** → 把簡報輸出給使用者，貼到 Codex 執行。
+1. **Codex CLI 可用** → 先確認有 20 分鐘內諮詢憑證（exec 受 gate 攔，沒憑證會被擋）。用 Write 工具把簡報寫進 scratchpad（gate 豁免路徑），用 PowerShell 工具 `scripts/codex-exec.ps1 -Dir <repo> -PromptFile <brief> -Quiet`，**`run_in_background: true` 跑**（重任務常超過工具 10 分鐘上限）。逐字輸出存 `~/.claude/super-mode-logs/codex_exec_<ts>.txt`，最終回覆落地 `codex_exec_<ts>_last.txt`（`--output-last-message`，可用 `-OutFile` 另存一份，只在派工成功時寫入，失敗時該檔不動；`-SchemaFile <schema.json>` 可讓最終回覆符合固定 JSON schema、好機器驗收）。帶 `-SchemaFile` 時，簡報的「輸出合約」那一格改寫成以該 schema 為輸出格式：最終回覆只輸出符合 schema 的 JSON，不保留兩段式分段，「改動檔案」與「還缺什麼」要有對應欄位。收工後照下面「交回後怎麼核對」；逐字稿只在驗收證據不足、退回重做或除錯時抽段讀。
+2. **無 CLI** → 把 `references/worker-rules.md` 與簡報一起輸出給使用者，貼到 Codex 執行。
+
+### 交回後怎麼核對
+`exec OK` 只代表 codex 程序以 0 結束，而且交回了最終回覆。腳本不判讀 worker 說了什麼，worker 說沒完成也是 `exec OK`。摘要分三塊看：
+- **worker 自述**：每行以 `  | ` 開頭的是原話，未經核對。要讀完整段，開頭寫「已完成」、後面才列缺項的情況實際發生過；摘要註明省略時，去讀 `_last.txt` 全文。沒帶 `-Quiet` 時原話就在上方輸出，帶 `-SchemaFile` 時只在 `_last.txt`。
+- **檔案變動**：派工前後的比對，與 worker 自己列的「改動檔案」互相對照；對不上就查清楚。派工失敗時同樣的清單印在 stderr。
+- **還沒驗**：AC 與測試一律由 orchestrator 核對。
+
+基準在呼叫 codex 之前就寫進逐字稿的 `BASELINE` 段，完整差異在 `CHANGES` 段：
+
+| 工作目錄 | 怎麼比 | 看不到什麼 |
+|---|---|---|
+| git | HEAD 與 `git status --porcelain`（逐檔列未追蹤的檔）；派工前就有未提交變更的檔另比大小、時間與雜湊 | `.gitignore` 忽略的檔、巢狀 repo／submodule 的內容 |
+| 非 git（或 git 用不了、整個目錄被忽略） | 檔案清單，比新增、修改、刪除 | 最多 20,000 個檔、列檔 20 秒，放不下的資料夾整個跳過；單檔超過 4 MB、合計超過 128 MB 或雜湊超過 10 秒的檔只比大小與修改時間；不跟進連結、不看 `.git`、不列空資料夾 |
+
+- **非 git 目錄沒有 `git diff`**：先看檔案變動清單，再直接打開清單上的檔，逐條對 AC；清單外但簡報要求產出的檔也要確認存在。基準只記雜湊、不留舊內容，需要還原或逐行比對的檔，派工前自己先複製一份。
+- 摘要的「沒比對到」不是「沒變」，那些範圍要自己查。
+- 顯示「無基準」時（例如 `-Dir` 是磁碟根、頂層就超過上限）照樣派工，這次沒有清單可對，改用 worker 列的檔案與修改時間核對。
+- **分不出是誰改的**：比對只看派工前後的差異。使用者、同步軟體、別的 session 或平行派工同時在改同一目錄時，也會列進來，不能全算成 worker 的改動。
 
 ### 逾時與長跑（細節）
 規則在 SKILL §3；這裡是例外與時限。
@@ -229,7 +252,7 @@ plugin manager——它同樣寫這個檔），都要重跑
 | 里程碑回寫 | ❌ | 單線做即可 |
 
 **單一 writer 與子代理（條文是 SKILL 核心規則第 4、5 條，此處只講理由與做法）：**
-- **單一 writer pool**：`isolation: 'worktree'` 是 Claude 子代理的參數；本流程禁止子代理派工，因此不適用於這裡的 Codex 派工。平行的 `codex exec` 必須各自在獨立的 git worktree 執行，由 orchestrator 以 `git worktree add` 建立，再用腳本的 `-Dir <worktree>` 指向它，避免共用 working tree 互相覆蓋。`-Dir <worktree>` 只決定 Codex 在哪裡跑，gate 比的仍是 session cwd；諮詢的 `-Dir` 與 `-Scope` 照舊用同一根，不必改成 worktree（見 §3.5「憑證」）。Codex CLI 有原生 `codex exec --worktree`（在新的受管 git worktree 執行；功能常駐，`worktrees` 這個 feature 開關已無作用、僅為相容保留。`--worktree` 不能與 `--ephemeral`、`--ignore-user-config` 併用，`exec resume`／`exec review` 執行時也會拒絕，雖然兩者的 `--help` 仍列出這個旗標），本 skill 的腳本尚未接入。另外，Codex 進程內仍可能自行派子代理：`codex-exec.ps1` 沒有傳任何關閉子代理的設定，而全域 `~/.codex/AGENTS.md` 可能有鼓勵主動委派的條文（本機全域檔的「平行分工」條就是，見 backlog [`GLOBAL-AGENTS-DELEGATION`](https://github.com/rockon8765/Codex-for-CC/blob/main/docs/backlog.md#GLOBAL-AGENTS-DELEGATION)）——所以派工簡報固定帶「角色契約」一格（見 §3）。這是降低誤判的程序控制，不是強制隔離。（`--disable multi_agent` 對宣告 multi_agent v2 的模型無效；Codex CLI 0.179.0 起有 `--no-subagents`（只能用於新的本機 `codex exec`），讀碼等同 `-c agents.enabled=false`，後者現在每次執行都會印警告。這個設定讀碼與唯讀探測都有效，但 `features.multi_agent_v2` 開啟時無效，對寫入型派工的副作用未驗。要硬控制得改本機 `codex-exec.ps1`，另案處理。）
+- **單一 writer pool**：`isolation: 'worktree'` 是 Claude 子代理的參數；本流程禁止 Claude 子代理派工，因此不適用於這裡的 Codex 派工。平行的 `codex exec` 必須各自在獨立的 git worktree 執行，由 orchestrator 以 `git worktree add` 建立，再用腳本的 `-Dir <worktree>` 指向它，避免共用 working tree 互相覆蓋。`-Dir <worktree>` 只決定 Codex 在哪裡跑，gate 比的仍是 session cwd；諮詢的 `-Dir` 與 `-Scope` 照舊用同一根，不必改成 worktree（見 §3.5「憑證」）。Codex CLI 有原生 `codex exec --worktree`（在新的受管 git worktree 執行；功能常駐，`worktrees` 這個 feature 開關已無作用、僅為相容保留。`--worktree` 不能與 `--ephemeral`、`--ignore-user-config` 併用，`exec resume`／`exec review` 執行時也會拒絕，雖然兩者的 `--help` 仍列出這個旗標），本 skill 的腳本尚未接入。Codex 進程內的子代理另計：worker 預設可以自己開子代理分工，靠 `worker-rules.md` 要求同一個檔案只由一個代理寫；這是文字約定，不是強制隔離。要限定單人執行就帶 `-SingleAgent`（效力與例外見 §3）。全域 `~/.codex/AGENTS.md` 鼓勵主動委派的條文與這個預設一致，不必改（背景見 backlog [`GLOBAL-AGENTS-DELEGATION`](https://github.com/rockon8765/Codex-for-CC/blob/main/docs/backlog.md#GLOBAL-AGENTS-DELEGATION)）。（`--disable multi_agent` 對宣告 multi_agent v2 的模型無效，不要拿來代替。）
 - **平行 worktree 的帶入與收回**（worker 不 commit，成果只在 worktree 裡）：
   1. 帶入：新 worktree 只有已 commit 的檔。剛生成的 `AGENTS.md`、spec 若還沒 commit，worker 讀不到，而且不會報錯。使用者已授權 commit 就先 commit 再 `git worktree add`；否則把檔案複製進去，收回時排除它們。
   2. 審查：看 `git -C <worktree> status` 與 `git -C <worktree> diff`（未追蹤的新檔直接讀），驗收測試也在該 worktree 跑。在主 repo 跑 `git status` 看不到成果，不代表 worker 沒做事。
@@ -258,8 +281,23 @@ plugin manager——它同樣寫這個檔），都要重跑
 - `super-mode.ps1 -Cleanup` 只清逐字稿：範圍與 `-Off` 相同、不碰旗標與憑證；`-Cleanup -DryRun` 只報符合條件的檔數與位元組數；刪除或列舉失敗在 stderr 印 `CLEANUP_ERROR` 並 exit 1。適用於日常只跑討論模式（`codex-consult.ps1 -NoCredential`）、從不開關超級模式的情況。
 
 ## 失敗 runbook（SKILL「Codex 失敗時」的細節）
+- **沒等到派工的完成通知，或主動中止了派工**：不直接重派，先確認 codex 停了沒有。
+  1. 找出這次的逐字稿：`codex-exec` 一開始就在 stderr 印 `開始派工 -- transcript: …codex_exec_<ts>.txt`；找不到這行時，看 `~/.claude/super-mode-logs/` 裡最新的 `codex_exec_*.txt`，開頭的 `DISPATCH` 段有 `started` 與 `cwd`。
+  2. 逐字稿有獨立一行 `===== STDERR =====` → codex 程序已結束（不等於成功），照「交回後怎麼核對」處理。worker 的回覆本身也可能含這一行（例如任務就是改這支腳本），有疑慮就照第 3 步查程序，以程序為準。
+  3. 沒有那一行 → 查程序，把 `<ts>` 換成實際值（留空會比對到所有程序）：
+     ```powershell
+     Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -like '*codex_exec_<ts>_last.txt*' } | Select-Object ProcessId, Name, CreationDate
+     ```
+     查得到 `codex.exe` → 還在跑，等它結束，不重派。腳本若已被殺，codex 可能獨自繼續改檔，結束後逐字稿也不會再出現 STDERR 段，所以要重查程序，不要等那一行。
+  4. 都查不到 → 結果不明：用逐字稿 `BASELINE` 段與目前的檔案核對，回報使用者。`_last.txt` 一開始就會被建成 0 bytes，存在不代表做完；有內容代表 worker 交回了最終回覆，但沒有退出碼可證明程序正常結束。
+  2026-12-25 實測（Codex CLI 0.180.0，各一次）：執行中查得到 `cmd.exe`、`node.exe`、`codex.exe` 三個程序；用 Claude Code 的 TaskStop 中止，三個一起停；只殺腳本程序，codex 繼續跑到完成並寫出 `_last.txt`。
+- **重派上限**（同一個步驟累計，不因改名、拆步或換簡報檔重算；紀錄寫在規格 md，沒有規格 md 就寫在新簡報開頭）：
+  - 重派前先寫出上次為什麼失敗、這次改了什麼。原因沒變就不重派；唯一例外是模型容量不足、登入失效這類暫時性失敗，可以原樣重試一次，照樣計次。
+  - **啟動或程序失敗**（非零退出碼、exit 46、結果不明）累計三次 → 停下回報使用者。模型容量不足仍受下面「連續失敗 2 次就停」限制，先到先停。
+  - **品質返工**（程序正常、AC 沒過）不看次數，看進展：未通過的 AC 要比先前最少的那一次更少，否則停下回報。AC 輪流通過又退步不算進展。
+  - **補上缺少的決定**（worker 回 `BLOCKED`、使用者或 orchestrator 給了答案後重派）不計次。
 - **疑似額度／認證失敗**：判準是 tuple——exit 42 且 stderr 出現 `CONSULT_UNAVAILABLE_QUOTA`，兩者缺一不可。只看到 exit 42 而沒有哨兵，是 codex 自己的退出碼（`exit 42` 的命名空間本來就會撞），照一般失敗處理。命中 tuple 也只代表「疑似、未確證」：判準是逐字稿尾端的 codex 錯誤行命中配額／認證字樣，手上沒有真正的配額失敗樣本可以校準它，所以把哨兵訊息與逐字稿路徑原樣轉述，不對使用者斷言「額度用盡」。命中時停手、不重試諮詢，向使用者回報現況與選項；討論模式（`-NoCredential`）到此為止，本輪以純 Claude 結論交付；超級模式是本 session 開的，才可在使用者同意、先保全逐字稿之後跑 `scripts/super-mode.ps1 -Off` 降級為一般模式，由 Claude 完成剩餘工作（旗標與憑證是全機共用的單一檔，不是自己開的就不要關）。連續諮詢失敗 2 次以上也回報使用者。
-- **exit 46**＝逐字稿或暫存 I/O 不可用或寫壞，屬環境問題、不是額度問題，不會鑄造新憑證（既有憑證不動）。可能發生在呼叫 codex 之前（`CONSULT_TRANSCRIPT_UNAVAILABLE`，哨兵註明「尚未呼叫 codex」），也可能是 codex 已以 exit 0 結束、但逐字稿或暫存檔 I/O 出錯（`CONSULT_TRANSCRIPT_FAILED`：Codex 已執行，但輸出尚未經判準驗證、稽核檔可能不完整，不能當成有效諮詢）。看哨兵分辨，不能只看裸 exit 46。
+- **exit 46**＝逐字稿或暫存 I/O 不可用或寫壞，屬環境問題、不是額度問題，不會鑄造新憑證（既有憑證不動）。可能發生在呼叫 codex 之前（`CONSULT_TRANSCRIPT_UNAVAILABLE`，哨兵註明「尚未呼叫 codex」），也可能是 codex 已以 exit 0 結束、但逐字稿或暫存檔 I/O 出錯（`CONSULT_TRANSCRIPT_FAILED`：Codex 已執行，但輸出尚未經判準驗證、稽核檔可能不完整，不能當成有效諮詢）。看哨兵分辨，不能只看裸 exit 46。派工（`codex-exec`）的 46 另有 `EXEC_LAST_MESSAGE_MISSING`（沒有最終回覆）與 `EXEC_OUTFILE_FAILED`（寫不進 `-OutFile`）：codex 都已執行過，照 SKILL 核心規則第 6 條先核對檔案。
 - **一般失敗的原因**：`codex exited [n]` 訊息會附上 stderr 尾 40 行裡最後一條行首 `ERROR` 的原文（去控制字元、截到 300 字）；沒有 ERROR 行、也沒看到 codex 啟動橫幅時改附 stderr 第一行，通常是找不到 codex。腳本只轉述、不判斷原因，下面兩條與登入失效都要看訊息內容分辨。登入失效（`access token could not be refreshed`）也走這裡、不算 42：2026-10-24 的實例重跑一次就成功；再失敗就請使用者重新登入。
 - **模型容量不足**：訊息是 `Selected model is at capacity. Please try a different model.`，屬暫時性。可隔一會兒重試一次，計入「連續失敗 2 次就停」的上限；不照訊息的建議自行換模型。派工重試前先核對 worker 有沒有改檔（SKILL 核心規則第 6 條）。
 - **安全政策拒答**：headless 的 consult／exec 遇到 Codex 端的安全 safeguard 拒答（cyber／bio 政策錯誤）時，stderr 尾端是 `ERROR: <伺服器訊息>`，內容提到 cybersecurity 風險這類字樣（帶安全稽核味的簡報可能命中）。判準是內容，不是外形：別的伺服器錯誤也長那樣。Codex 直接結束，CLI 不自動重試。這是具名的非配額失敗：照一般失敗處理，把訊息與逐字稿路徑原樣回報使用者，不算配額，也不自行重試或換模型。Codex TUI 對模型目錄標示 Daybreak 不適用的模型（例如 gpt-6.3-astra）另有一則通知，那是互動介面的文案，headless 不會出現，以實際錯誤訊息判讀。

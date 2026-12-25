@@ -92,6 +92,10 @@ $MANIFEST = @(
   @{ Name = 'hook-cli';               Exe = 'node';        Args = @('hook-cli.test.js');                        Marker = '(?m)^HOOK-CLI ([1-9]\d*)/\1\r?$';            TimeoutMs = 120000 }
   # canonical-alias（2026-11-01）：真 junction／8.3 別名下的 scope 比對。8.3 不可用時只略過那幾案；建不出 junction 就沒有摘要行，算 FAIL。
   @{ Name = 'canonical-alias';        Exe = 'node';        Args = @('canonical-alias.test.js');                 Marker = '(?m)^CANONICAL-ALIAS ([1-9]\d*)/\1\r?$';     TimeoutMs = 120000 }
+  # exec-report（2026-12-25）：codex-exec 的派工基準、收工摘要、worker 規則與 -SingleAgent。host 由 -Shell 決定，runner 固定 pwsh；
+  # stub codex＋暫存 USERPROFILE（§0 先驗），repo／live 兩種 mode 都安全。
+  @{ Name = 'exec-report-7';          Exe = 'pwsh';        Args = @('exec-report.tests.ps1', '-Shell', 'pwsh');        Marker = '(?m)^exec-report \[pwsh\]: pass=[1-9]\d* fail=0\r?$'; TimeoutMs = 300000 }
+  @{ Name = 'exec-report-51';         Exe = 'pwsh';        Args = @('exec-report.tests.ps1', '-Shell', 'powershell');  Marker = '(?m)^exec-report \[powershell\]: pass=[1-9]\d* fail=0\r?$'; TimeoutMs = 300000 }
   # ⚠️ repo 層級的規則：這支測試**不在 skill payload 內**，live 安裝時根本不存在
   #    （從 ~/.claude/skills/超級模式/tests 往上四層是 %USERPROFILE%，不是 repo 根）。
   #    2026-08-19 我上一輪才修掉「matcher 寫死 --repo 導致 live 必敗」，
@@ -107,8 +111,9 @@ $MANIFEST = @(
 #             14 → 16（新增 project-root-marker-7／project-root-marker-51，.codex-project-root 的回歸守衛）。
 # 2026-11-01：16 → 18（新增 on-scope-7／on-scope-51，-On 寫入端的回歸守衛）；
 #             18 → 20（新增 hook-cli、canonical-alias，hook 主區塊與 scope canonical 比對的回歸守衛）。
+# 2026-12-25：20 → 22（新增 exec-report-7／exec-report-51，派工基準與收工摘要的回歸守衛）。
 # ⚠️ .github/workflows/windows.yml 也在 YAML 端釘死摘要行的 entries／ran／skipped，三處要一起改。
-$EXPECTED_ENTRIES = 20
+$EXPECTED_ENTRIES = 22
 
 $results = @()
 $fail = 0
@@ -367,7 +372,8 @@ if ($Filter) {
 # 2026-10-20：再加 project-root-marker 兩條腿：repo 14 → 16、live 13 → 15。
 # 2026-11-01：再加 on-scope 兩條腿：repo 16 → 18、live 15 → 17；
 #             再加 hook-cli、canonical-alias：repo 18 → 20、live 17 → 19。
-$EXPECTED = @{ repo = @{ ran = 20; skipped = 0 }; live = @{ ran = 19; skipped = 1 } }
+# 2026-12-25：再加 exec-report 兩條腿：repo 20 → 22、live 19 → 21。
+$EXPECTED = @{ repo = @{ ran = 22; skipped = 0 }; live = @{ ran = 21; skipped = 1 } }
 $want = $EXPECTED[$Mode]
 if ($results.Count -eq 0) {
   Write-Output "FAIL  一支都沒跑到 —— 零案不算通過。"
