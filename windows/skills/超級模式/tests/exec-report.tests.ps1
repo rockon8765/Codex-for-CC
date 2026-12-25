@@ -5,6 +5,7 @@
 #     worker 說沒完成也不改退出碼；worker 的話每行有「  | 」前綴，冒充不了腳本自己的行。
 #   - 基準在呼叫 codex **之前**就寫進逐字稿（stub 在執行當下把逐字稿複製一份出來比對；另有強殺案）。
 #   - git 目錄：HEAD＋status，派工前就髒的檔再被改也要看得到；不得寫進 .git。非 git：檔案清單。
+#   - 收工後的 git 指令在沙箱外跑：不得執行 worker 埋在 submodule 或新 git 目錄裡的 filter。submodule 一律列進沒比對到。
 #   - 超出上限、忽略的檔、連結、只比大小時間的檔都要明說沒比對到。基準失敗只印「無基準」，不改退出碼。
 #   - worker 規則自動接在簡報前面，可關；規則檔不存在時警告並照原簡報派工。
 #   - -SingleAgent 才傳 --no-subagents；CLI 不支援時不得派工。
@@ -242,6 +243,44 @@ fs.writeFileSync('中文 檔.txt', 'x\n'); fs.unlinkSync('untracked.txt'); fs.mk
   Check "B12 更名列出來源" (Test-Line $r.Out '  更名或複製  a.txt → moved.txt') $r.Ctx
   Check "B13 內容沒變、只被 git add ⇒ 不說成修改" ((Test-Line $r.Out '  只有 git 狀態改變（ M → M ）  same.txt') -and (Test-Has $r.Out '新增 0、修改 0、刪除 0、其他 2')) $r.Ctx
 
+  Write-Output "§S 收工後的 git 在沙箱外跑，不得執行 worker 埋的指令"
+  # 陷阱：worker 在自己建的 repo 裡設 filter.evil.clean，配上 .gitattributes 與改過的檔；在那個 repo 跑 git status 就會執行它。
+  # 每個「不執行」都配一條對照：直接在那裡跑 git status，標記檔要出現。沒有對照，陷阱失效時也會是綠的。
+  $pwned = Join-Path $root "pwned"; $env:XR_PWNED = $pwned
+  $evil = @'
+const g = (...a) => require('child_process').execFileSync(process.env.XR_GIT, ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'core.autocrlf=false', ...a]);
+g('init', '-q'); g('add', 's.txt'); g('commit', '-qm', 'x');
+g('config', 'filter.evil.clean', 'echo x > "$XR_PWNED"; cat');
+fs.writeFileSync('.gitattributes', '* filter=evil\n'); fs.writeFileSync('s.txt', 'changed\n');
+'@
+  function Test-Trap([string]$dir) {
+    Remove-Item -LiteralPath $pwned -Force -ErrorAction SilentlyContinue
+    Invoke-Git $dir status --porcelain
+    $hit = Test-Path -LiteralPath $pwned
+    Remove-Item -LiteralPath $pwned -Force -ErrorAction SilentlyContinue
+    return $hit
+  }
+  $dSrc = New-Dir "subsrc"; Write-Utf8 (Join-Path $dSrc "s.txt") "s`n"
+  Invoke-Git $dSrc init -q; Invoke-Git $dSrc add -A; Invoke-Git $dSrc commit -q -m sub
+  $dS = New-Dir "super"; Write-Utf8 (Join-Path $dS "a.txt") "one`n"
+  Invoke-Git $dS init -q; Invoke-Git $dS add -A
+  Invoke-Git $dS -c protocol.file.allow=always submodule --quiet add ($dSrc.Replace('\', '/')) sub
+  Invoke-Git $dS commit -q -m init
+  $r = Invoke-Sut @{ Dir = $dS }
+  Check "S1 submodule 沒被動過也列進沒比對到" ((Test-Has $r.Out '比對範圍內沒有變動') -and (Test-Line $r.Out '沒比對到：.gitignore 忽略的檔；巢狀 repo／submodule 的內容：sub')) $r.Ctx
+  $r = Invoke-Sut @{ Dir = $dS; Worker = "process.chdir('sub'); fs.rmSync('.git', { recursive: true, force: true });`n" + $evil }
+  Check "S2 submodule 的 .git 被換掉 ⇒ 不執行" ($r.Code -eq 0 -and $r.Ran -eq 1 -and -not (Test-Path -LiteralPath $pwned)) $r.Ctx
+  Check "S3 指到別的 commit 看得出來，內容仍列進沒比對到（不重複）" ((Test-Line $r.Out '  修改  sub') -and (Test-Line $r.Out '沒比對到：.gitignore 忽略的檔；巢狀 repo／submodule 的內容：sub')) $r.Ctx
+  Check "S4 對照：S2 的陷阱有效" (Test-Trap (Join-Path $dS "sub")) '在 submodule 裡跑 git status 沒有觸發 filter，S2 等於沒測'
+  $dO = New-Dir "outer"; $dW = Join-Path $dO "work"; Write-Utf8 (Join-Path $dW "s.txt") "s`n"
+  Invoke-Git $dO init -q; Invoke-Git $dO add -A; Invoke-Git $dO commit -q -m init
+  $r = Invoke-Sut @{ Dir = $dW; Worker = "fs.writeFileSync('n.txt','2');" }
+  Check "S5 -Dir 是子目錄、git 目錄沒換 ⇒ 照常比對" ($r.Code -eq 0 -and (Test-Has $r.Out '檔案變動（git status 派工前後比對，路徑從 ') -and (Test-Line $r.Out '  新增  work/n.txt')) $r.Ctx
+  $r = Invoke-Sut @{ Dir = $dW; Worker = $evil }
+  Check "S6 -Dir 子目錄裡被 git init ⇒ 不執行，退出碼不變" ($r.Code -eq 0 -and $r.Ran -eq 1 -and -not (Test-Path -LiteralPath $pwned)) $r.Ctx
+  Check "S7 說明比對失敗的原因" (Test-Has $r.Out '檔案變動：收工後比對失敗（工作目錄的 git 目錄換了') $r.Ctx
+  Check "S8 對照：S6 的陷阱有效" (Test-Trap $dW) '在子目錄裡跑 git status 沒有觸發 filter，S6 等於沒測'
+
   Write-Output "§C 上限與無基準"
   $small = New-SutCopy "sut-small" 5 $true
   $dC = New-Dir "many"
@@ -320,7 +359,7 @@ fs.writeFileSync('中文 檔.txt', 'x\n'); fs.unlinkSync('untracked.txt'); fs.mk
   foreach ($h in $hits) { Stop-Process -Id $h.ProcessId -Force -ErrorAction SilentlyContinue }   # 都是本測試啟動的 stub（檔名含本次隨機碼）
 
   # 案數守衛：只證明沒少跑案。
-  $expected = 55
+  $expected = 63
   $ran = $script:pass + $script:fail
   Check "案數守衛：實跑 $expected 案" ($ran -eq $expected) ("實跑=" + $ran)
 }
