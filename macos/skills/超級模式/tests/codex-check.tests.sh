@@ -252,6 +252,7 @@ t_b_list_hang_times_out() {  # plugin list 卡住 → 時限內放行、丟棄�
   run_check CODEX_STUB_LIST_HANG="$secs" CODEX_CHECK_LIST_TIMEOUT_SEC=3 CODEX_STUB_MCP=srv:enabled
   dur=$(( $(date +%s) - start ))
   printf '%s' "$out" | grep -qF '啟用外掛: (查詢失敗：超過 3 秒沒有回應'; assert b_list_hang "訊息寫明逾時" $?
+  printf '%s' "$out" | grep -F '啟用外掛: (查詢失敗' | grep -F '清單可能太大或網路太慢' | grep -F 'CODEX_CHECK_LIST_TIMEOUT_SEC' | grep -qF '前景時限'; assert b_list_hang "訊息給出調高時限的做法" $?
   if printf '%s' "$out" | grep -qF 'half@m1'; then assert b_list_hang "半截輸出不採信" 1; else assert b_list_hang "半截輸出不採信" 0; fi
   printf '%s' "$out" | grep -qF 'MCP servers (1): srv[enabled]'; assert b_list_hang "其他段照常盤點" $?
   assert b_list_hang "smoke 照跑 exit 0" "$rc"

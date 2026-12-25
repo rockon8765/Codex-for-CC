@@ -385,7 +385,7 @@ try {
     exit 44
   fi
   case "$VOUT" in
-    *" BLOCK") echo "consult OK -- credential written (repo=$repo ttl=20m), but Codex 裁決為 BLOCK：依 §3.5 不得執行原動作，先向使用者回報。transcript: ${log}${root_note}" ;;
+    *" BLOCK") echo "consult OK -- credential written (repo=$repo ttl=20m), but Codex 裁決為 BLOCK：被否決的動作與依賴它的後續動作不得執行，先向使用者回報；哪些可以繼續、何時重問見 orchestration §3.5。transcript: ${log}${root_note}" ;;
     *) echo "consult OK -- credential written (repo=$repo ttl=20m); transcript: ${log}${root_note}" ;;
   esac
   exit 0

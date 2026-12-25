@@ -94,9 +94,9 @@ fi
 # 為什麼要時限（2026-12-22）：plugin list 會向遠端抓外掛清單，連線一直不回時原本會無限等，畫面上也沒有任何輸出。
 # 不能沿用 npm 那段的 `alarm; exec`：codex 是 node 再叫起原生執行檔，SIGALRM 只殺 node，留下的子行程握著管線，
 # $(…) 照樣等到它結束。所以放進自己的行程群組，逾時或被中斷都整組殺掉。
-# 外掛段另給 240 秒：遠端目錄沒有快取時要抓完整份（約 2.4 萬筆，2026-12-23 Windows 實測約 120 秒、前一天約 3 分鐘），
+# 外掛段另給 240 秒：遠端目錄沒有快取時要抓完整份（約 2.4 萬筆，2026-12-23 Windows 實測約 120 秒、12-24 macOS 約 220 秒），
 # 抓完才寫快取（3 小時有效），太早中止等於每次都白抓。
-# CODEX_CHECK_LIST_TIMEOUT_SEC 是測試接縫，兩個時限一起換；不是 1–9999 的整數就用預設值。
+# CODEX_CHECK_LIST_TIMEOUT_SEC 給使用者調高時限用，測試也靠它縮短時限；兩個時限一起換，不是 1–9999 的整數就用預設值。
 list_timeout=60; plugin_timeout=240
 case "${CODEX_CHECK_LIST_TIMEOUT_SEC:-}" in
   ''|0*|*[!0-9]*|?????*) ;;
@@ -132,7 +132,7 @@ codex_list() {  # codex_list <plugin|mcp|features> <秒>
 }
 list_note() {  # list_note <rc> <秒>：逾時或遠端清單抓不到才有內容
   case "$1" in
-    142) printf '%s' "：超過 ${2} 秒沒有回應，已中止；多半是連線問題，稍後重跑" ;;
+    142) printf '%s' "：超過 ${2} 秒沒有回應，已中止；清單可能太大或網路太慢，照原樣重跑多半一樣。要調高時限：設環境變數 CODEX_CHECK_LIST_TIMEOUT_SEC（1 到 9999 秒，外掛與 MCP／features 的時限一起換）再跑，並把 Bash 工具的前景時限（timeout）調得更長或改用背景跑；超級模式開著時，這樣跑要先有憑證" ;;
     75) printf '%s' "：遠端外掛清單抓取失敗，只剩本機外掛，結果不採信；多半是連線問題，稍後重跑" ;;
     76) printf '%s' "：讀不到 codex 的錯誤輸出，無法確認清單完整，結果不採信；檢查暫存目錄" ;;
   esac
@@ -489,7 +489,7 @@ invoke_baseline_check() {
 
 # 能力面盤點＋baseline 比對不花模型額度 → 放在 24h 快取檢查之前，每次呼叫都跑（貴的 smoke test 仍走快取）。
 # ⚠️ 頂層是 set -euo pipefail；盤點大量用 codex 子指令 + grep(無匹配回 1)，先關 -e/pipefail 再還原。
-echo "codex-check: 盤點能力面中（外掛清單要連線抓完整目錄，沒有快取時約 2 到 3 分鐘、最長等 ${plugin_timeout} 秒；其他段最長 ${list_timeout} 秒）"
+echo "codex-check: 盤點能力面中（外掛清單要連線抓完整目錄，沒有快取時約 2 到 4 分鐘、最長等 ${plugin_timeout} 秒；其他段最長 ${list_timeout} 秒）"
 set +e; set +o pipefail
 collect_capability_snapshot
 show_capability_surface

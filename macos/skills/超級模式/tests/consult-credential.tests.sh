@@ -117,6 +117,8 @@ check "2b BLOCK → 憑證仍存在" "$([ -f "$token" ] && echo 0 || echo 1)" "B
 #    所以就算把 caller 的警告整段刪掉，這條也還是綠的（2026-08-18 設計審查指出＝假綠）。
 #    改成精確比對 caller 自己那句話。
 check "2c BLOCK → caller 明說「裁決為 BLOCK」" "$(printf '%s' "$OUT" | grep -q '裁決為 BLOCK' && echo 0 || echo 1)" "out=$OUT"
+check "2d BLOCK → 訊息講明範圍與規則位置" \
+  "$(printf '%s' "$OUT" | grep '裁決為 BLOCK' | grep '依賴它的後續動作' | grep -q 'orchestration §3.5' && echo 0 || echo 1)" "out=$OUT"
 
 echo ""
 echo "§3 不合格回覆 → 43 且不鑄造，且**不動既有憑證**"

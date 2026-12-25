@@ -34,11 +34,18 @@
 - **內建工具是 pathless（刻意）**：`Artifact` 的 `file_path` 常在 scratchpad、`ScheduleWakeup` 根本沒路徑 → 憑證對這些工具**只做時間綁定、不做 repo 綁定**（與 MCP 的 pathless-allow 同語義）。也就是說 repo A 的憑證會放行 repo B 的 Artifact —— 這是取捨不是漏洞，別誤讀成 repo-bound。
 - **防殘留**：旗標超過 8 小時視為上個 session 忘了關，hook 自動解除。這從 `on` 起算、不看活動（mtime 只有 `on` 會更新），工作中的 session 也會被解除；任何進 hook 的動作（含唯讀）都會觸發：旗標與憑證一起刪、回放行、不輸出任何訊息。續作時怎麼查見 SKILL §0。**fail-open**：沒旗標、hook 輸入無法解析或判定過程拋例外一律放行（一般模式不受影響）；例外是檔案工具的路徑正規化刻意 fail-closed——lstat（ENOENT 以外的錯誤）／realpath 出錯，或連 `~/.claude` 本身都無法正規化時，跳過所有豁免與 scope 捷徑、一律要憑證，JSON 憑證照常須 `repo` 涵蓋原始 `file_path` 才放行（所以原始 `file_path` 在憑證 `repo` 範圍外時——例如專案外的 scratchpad 或 `~/.claude`——帶本專案憑證也會被拒；仍在範圍內就照常放行，專案本身放在暫存根時也一樣。`~/.claude` 無法正規化時，每筆檔案工具寫入都跳過豁免與 scope 捷徑）。這類範圍外寫入被擋時，照「另一個專案」訊息再用本專案 `-d` 諮詢只會拿到同樣範圍的憑證、照樣被拒（改用涵蓋該路徑的 `-d` 雖可放行，卻會蓋掉本專案憑證）：個別路徑出錯（例如 dangling symlink）就改寫到能正規化的路徑；`~/.claude` 本身無法正規化時，沒有憑證就連 scratchpad 的諮詢簡報也寫不進去（專案內同樣被擋），直接回報使用者，經同意再跑 `super-mode.sh off`。含 `..` 段或非絕對路徑則**有憑證也拒**：`isUnder` 把含 `..` 的路徑一律判為不在範圍內，相對路徑也比不進絕對路徑的 `repo`（連 repo=`/` 也一樣）；讀不到非空字串 `repo` 的憑證會略過範圍比對而放行（舊格式純時間戳是其中一例），但這不是可用的脫困方式。這種路徑被擋時，無憑證的「檔案寫入(可疑路徑)」訊息會叫你去諮詢，有憑證時又誤稱「現有諮詢憑證的範圍是另一個專案」，照做都沒用——直接改用不含 `.`／`..` 段的絕對路徑重試（憑證比對拿原始 `file_path` 做前綴比對、不摺 `.` 段，`repo` 之前的 `.` 段也會被判成另一個專案）。（2026-10-25 macOS 實測：`..`／相對路徑帶 JSON 憑證（repo=專案或 `/`）被拒、舊格式憑證放行；dangling symlink 與 `~/.claude` 無法正規化時無憑證擋、綁本專案憑證寫專案內檔案放行。跳過豁免與 scope 捷徑、範圍外寫入帶憑證被拒（含專案在暫存根內、範圍內寫入照常放行的對照）、`.` 段，以及 `..` 路徑無憑證時的拒絕訊息，依讀碼與在 Windows 主機上直接呼叫本 hook `decide()` 的探針（win32 上不做 realpath、只做詞法正規化）。）`os.tmpdir()` 正規化失敗則只停用該暫存根的豁免，字面 `/tmp` 根的豁免仍保留。退出時必跑 `super-mode.sh off`。
 
-### A.3 兩平台共通補充（2026-12-22）
+### A.3 兩平台共通補充（2026-12-22；12-25 增補）
 
 - **`gh api`**：帶 `-f`／`-F`／`--field`／`--raw-field`／`--input` 時 gh 預設改送 POST，所以要憑證，除非明寫 `-X GET`／`--method=GET`。`gh api graphql` 只擋含 `mutation` 的；端點不緊接在 `gh api` 後面（例如先寫 `-H …`）就照帶欄位處理（已知誤擋）。
 - **PowerShell 的 `& (…)`**：執行括號算出來的程式，一律要憑證，包括 `& (Get-Command git).Source --version` 與用這種寫法呼叫諮詢腳本（已知誤擋，直接呼叫即可）。`&& (…)` 不受影響。
 - **已知漏放、不修**：唯讀白名單用 `\b` 收尾，所以路徑或檔名以白名單字開頭的程式也放行（`env/bin/python x.py`、`sort.sh`、`Get-Release.ps1`）。69,492 條相異歷史指令裡沒有真的漏放；收緊字界會誤擋 `cd..`、`whoami.exe` 這類唯讀指令。
+  - **2026-12-25 修掉其中的賦值前綴**：`=` 也被 `\b` 當成字界，變數名撞到白名單字（`ENV`、`DIR`、`TYPE`、`FILE`、`DATE`、`HEAD`、`FIND`、`PYTEST`…，不分大小寫）時，`ENV=prod ./deploy.sh` 會整段放行。現在 `NAME=值`（含 `+=`）後面還接指令就不算唯讀（`ASSIGN_THEN_COMMAND_RE`）；值的部分認得引號與反斜線跳脫（`SHELL_VALUE`），所以 `ENV="a\"b" ./deploy.sh`、`ENV=it\'s ./deploy.sh` 也算；後面沒接指令的 `DIR=/x; ls "$DIR"` 照舊放行。連帶地，`FILE=a cat a` 這類唯讀寫法也要憑證，和其他變數名一致。
+  - 同日 `env` 前綴改看後面的指令（`ENV_PREFIX_RE`，[`GATE-ENV-PREFIX`](backlog.md#GATE-ENV-PREFIX)）；單獨 `env`、`env -0`、`env --null` 照舊放行，不認得的選項（`-S`、`-C`）落到 default-deny；`env NAME=值 \` 續行到下一行時，下一行單獨判定。PowerShell 腳本區塊開頭的指令套同一套規則（`{ env ENV=prod ./deploy.sh }`、`{ ENV=prod ./deploy.sh }` 要憑證，`{ env FOO=1 pytest }` 放行）。
+  - 兩項合計，87,716 條相異歷史指令只有 2 條判定改變，都是 `env … node <腳本>`。仍漏放：值的引號內有分隔字元而且切出來的下一段剛好在白名單（`ENV="a;cat b" ./x.sh`，與 [`GATE-QUOTE-LEXER`](backlog.md#GATE-QUOTE-LEXER) 同因），以及巢狀 `env env …`。
+- **`python3 -m unittest`**（2026-12-25 加入白名單）：寫法與敏感路徑判定比照 `python3 -m pytest`。`make test`、`uv run …`、`npx jest` 刻意不收：`\b` 不看後面的目標，`make test deploy-prod` 會一起放行。
+- **拒絕訊息指出觸發處**（2026-12-25，`triggerHint`）：唯讀判定與訊息共用 `readOnlyBlocker`，說法才不會不同。只印指令名、賦值的變數名與少數工具的子指令，不印其他引數；任何字的等號或左括號後面都不印，像金鑰的字串會遮掉。賦值後面的字可能還是值的一部分時（這一段是從引號中間切開的、陣列 `A=(…)`、`${…}` 裡有空白）只印賦值。每個字先截到 400 字再處理：遮蔽用的正規式對很長的純字母字串是平方成本。仍會印出的是落在段首、又不像金鑰的字面值，因為分不出它是指令、搜尋樣式還是秘密：從引號中間切開的字（`grep "x|hunter2" f`）、PowerShell 管線開頭的引號字串（`'hunter2' | …`）、heredoc 內文行的第一個字、帶帳密的網址（`https://u:pw@h/x`）。
+- **永久拒絕的 MCP**（2026-12-25）：排在憑證檢查之前，有沒有憑證訊息都一樣，不再先叫人去諮詢。
+- **cwd 漂出憑證專案**（2026-12-25，`cdBackHint`）：只有啟動專案（`CLAUDE_PROJECT_DIR`）在憑證專案內而 cwd 不在時，訊息才提示單獨 `cd` 回去；判定不變。
 - **引號內的 `|`、`;`、`>` 仍會切段**（[`GATE-QUOTE-LEXER`](backlog.md#GATE-QUOTE-LEXER)）：試過先遮罩引號內容，結論是維持現狀，理由見該列。
 
 ## B. 官方 codex plugin 的審查指令（原 `orchestration.md` §5.1 全文）
