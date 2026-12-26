@@ -74,7 +74,7 @@ gate 只檢查諮詢憑證的時效與 repo 綁定：它不讀裁決、不驗證
 - 同步＝第一次派工時單向生成 repo 根目錄的 `AGENTS.md`，只放精選共用規範。repo 沒有 `CLAUDE.md`（或 Project instructions 設為 `claude-md-and-agents-md`）時，Claude Code 也可能把這份 AGENTS.md 當專案指示載入給 orchestrator 自己（條件見載入註記）；生成前先讀 orchestration §2 的載入註記與範本。
 
 ## 3. 指揮 Codex CLI（執行層）
-- **逾時與長跑**：`codex-consult.ps1`／`codex-check.ps1` 前景跑，工具 `timeout` 設 360000ms（6 分鐘）。consult 耗時依 Codex 端模型與 effort 而定，`ultra` 下通常超過 6 分鐘；超過時工具自動轉背景、完成後通知，照續行規則等通知。進行中的逐字稿是 0 bytes 屬正常（stdout 只承載最終回覆），不要以空檔判失敗。不會自動轉背景的情況（`--bare`、`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`）與 unattended session 的背景時限見 orchestration §3「逾時與長跑」。`codex-exec.ps1` 派工用 `run_in_background: true`（重任務常超過工具 10 分鐘上限）。逐字稿與最終回覆落地 `~/.claude/super-mode-logs/`。
+- **逾時與長跑**：`codex-consult.ps1`／`codex-check.ps1` 前景跑，工具 `timeout` 設 360000ms（6 分鐘）。consult 耗時依 Codex 端模型與 effort 而定，`ultra` 下通常超過 6 分鐘；超過時工具自動轉背景、完成後通知，照續行規則等通知。進行中的諮詢逐字稿是 0 bytes 屬正常（stdout 只承載最終回覆），不要以空檔判失敗；派工的逐字稿在呼叫 codex 之前就寫好 `DISPATCH` 與 `BASELINE` 段，之後到 codex 結束前不再增加也屬正常。不會自動轉背景的情況（`--bare`、`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`）與 unattended session 的背景時限見 orchestration §3「逾時與長跑」。`codex-exec.ps1` 派工用 `run_in_background: true`（重任務常超過工具 10 分鐘上限）。逐字稿與最終回覆落地 `~/.claude/super-mode-logs/`。
 - **派工前確認 Codex 版本與能力面**：跑 `scripts/codex-check.ps1`。「有新版」是情報、不是更新指令：更新可能造成參數、外掛或行為漂移，先問使用者。漂移警示是提醒、不是閘門。快取與 `-Force`／`-UpdateBaseline` 的判讀見 orchestration §3。
 - **派工也要憑證**：`codex-exec.ps1` 是 workspace-write 執行者，gate 不會無條件放行，派工前要有 20 分鐘內的憑證（先做 §3.5 諮詢）。每步產一份自足的任務簡報；少了驗收條件或輸出合約，交回的東西無法機器驗收（格式見 orchestration §3）。
 - **交回後的審查**照核心規則第 6 條。分級見 orchestration §5：預設單線審查，安全敏感或架構層變更才開三鏡頭。逐字稿只在驗收證據不足、退回重做或除錯時抽段讀。

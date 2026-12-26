@@ -37,19 +37,19 @@ SKILL.md 的 §2 / §3 / §3.5 / §5、收尾與失敗處理的詳細範本與�
 ## 限制
 以下限制在你收到的訊息以「# 超級模式 worker 規則」（`codex-exec` 自動附上）或「## 任務：」開頭時適用；與簡報衝突時以簡報為準。
 - 不得做架構決策，也不得改寫 spec／AC／非目標。
-- **只動任務簡報列出的路徑**；需要動別的檔案 → 回 `BLOCKED:`，不得自行擴張。
+- **只動任務簡報列出的路徑；簡報沒列時，只動完成任務必須改的檔**。需要超出這個範圍 → 回 `BLOCKED:`，不得自行擴張，其餘部分照常完成。
 - 缺脈絡先用唯讀工具查；查不到且會影響上述契約 → 回 `BLOCKED: <缺的那一個決定>`，不要自行假設。
 - 未經任務簡報明確授權，不得 commit／push／deploy／publish、刪資料、跑 migration、全域安裝或對外發送。
 <!-- SUPER-MODE:END -->
 ```
 
-2026-12-25 以前生成的區塊只認「## 任務：」開頭，簡報沒照範本寫就不會生效；下次派工前重新生成標記區塊。
+**既有專案要不要重新生成**：看標記區塊的「## 限制」段，沒提到「# 超級模式 worker 規則」就是舊版，只認「## 任務：」開頭，簡報沒照範本寫就不會生效。有提到、但寫入範圍那條沒有「簡報沒列時，只動完成任務必須改的檔」的，和 worker 規則說法不一。兩種都在下次派工前重新生成標記區塊（區塊外的內容不動）。
 
 **非 git 專案以子目錄派工時**：Codex 預設只認 `.git` 當專案根，找不到就只載入 cwd 的 AGENTS.md，專案根這份（含上面的 `## 限制`）會漏載，外表看不出差別。自動附上的 worker 規則與任務簡報的固定核心另外帶了寫入範圍、動作安全與決策邊界，但 coding style、測試與領域規範只在 AGENTS.md。先在專案根放空檔 `.codex-project-root`：`codex-exec.ps1`／`codex-consult.ps1` 從 `-Dir` 往上找到它，就單次加 `-c project_root_markers=[".git",".codex-project-root"]`；`-C` 仍是 `-Dir`，不改 `~/.codex/config.toml`。成功摘要會印 `cwd`、`instructions root` 與 `project_root_markers override`：`instructions root` 是預期的指示根，`none (cwd only)` 代表往上找不到標記，專案根的 AGENTS.md 不會載入。這只是預期值，不是實際載入的證明；限制與實測紀錄見 [README「已知的坑」](https://github.com/rockon8765/Codex-for-CC/blob/main/README.md#已知的坑血淚換來的)。
 
 ## §3 任務簡報格式（派工）
 
-**固定規則由腳本送**：`codex-exec.ps1` 會把 `references/worker-rules.md`（角色、寫入範圍、動作安全、分工）接在每份簡報前面，不靠簡報照範本寫；要改這些規則就改那個檔，不要在簡報重抄。`-NoWorkerRules` 關閉；檔案讀不到時印 `EXEC_WORKER_RULES_MISSING`、照原簡報派工。規則檔不放輸出格式，因為帶 `-SchemaFile` 時最終回覆只能是 JSON。
+**固定規則由腳本送**：`codex-exec.ps1` 會把 `references/worker-rules.md`（角色、寫入範圍、動作安全、分工）接在每份簡報前面，不靠簡報照範本寫；要改這些規則就改那個檔，不要在簡報重抄。檔案讀不到時印 `EXEC_WORKER_RULES_MISSING`、照原簡報派工。`-NoWorkerRules` 關閉自動附加，這時簡報要自己寫動作安全（至少寫明不得 commit、不得刪除既有資料、不得安裝套件）。規則檔不放輸出格式，因為帶 `-SchemaFile` 時最終回覆只能是 JSON。
 
 **子代理**：預設可以分工，但同一個檔案只由一個代理寫，交回前由主 worker 彙整核對。任務不適合分工（多處改同一個檔、要逐步互相依賴）時帶 `-SingleAgent`，腳本會多傳 `--no-subagents`，worker 就沒有開子代理的工具（Codex CLI 0.180.0 實測）。CLI 不認得這個旗標（早於 0.179.0）時腳本直接停下、不派工；使用者的 Codex 設定若開了 `features.multi_agent_v2`，這個旗標無效。
 
@@ -270,7 +270,7 @@ plugin manager——它同樣寫這個檔），都要重跑
 - **子代理不得自行諮詢／派工**：代價有三層——N 個平行子代理各自諮詢會燒 Codex 額度；任一子代理的諮詢會 mint **全機**憑證（憑證不分代理）；其中任一次 commit 會把**全體**憑證降到 3 分鐘。所以由主線統一諮詢與派工。consult-gate 在子代理內同樣會觸發；「需要 20 分鐘內諮詢憑證」那則拒絕訊息含「子代理請回報 orchestrator 後停手」的分支，但「憑證屬於另一個專案」與 MCP 硬拒兩則訊息沒有（前者直接叫人重新諮詢），子代理撞到任何一則都照本條回報主線、不要自行諮詢。
 **派工簡報的驗收條件內建「Codex 自審 + 跑測試 + lint 並回報自審結論」**（見 §3 範本），讓第一道審查花 Codex 額度、不花 Claude。
 **審查產出 findings 後先呈報使用者選擇要修哪些，勿自動批次修。**
-審查型派工帶 `-SchemaFile "$env:USERPROFILE\.claude\skills\超級模式\references\review-output.schema.json"`（相對 schema 路徑是依**呼叫端 cwd** 解析，不是 skill 根目錄，也不是 `-Dir` 指定的 worker 目錄；因此範例使用已安裝位置的絕對路徑），收工用 JSON 解析驗收 findings；驗證失敗 fallback 讀全文。
+審查型派工帶 `-SchemaFile "$env:USERPROFILE\.claude\skills\超級模式\references\review-output.schema.json"`（相對 schema 路徑是依**呼叫端 cwd** 解析，不是 skill 根目錄，也不是 `-Dir` 指定的 worker 目錄；因此範例使用已安裝位置的絕對路徑），收工用 JSON 解析驗收 findings；驗證失敗 fallback 讀全文。這份 schema 不必另加「改動檔案」「還缺什麼」欄位：審查不改檔，沒做或沒驗的寫進 `next_steps`。
 
 **模型與 effort — 為什麼是「靜默繼承」**（規則在 SKILL §5，此處只講理由）：session 的模型與 effort 是**使用者依任務自己調的旋鈕**，skill 在派工時自行分層，等於覆蓋掉使用者當下的判斷。而「唯讀階段就降一階省額度」是錯的直覺——**唯讀 ≠ 低風險**：安全與架構審查一旦降階，漏判率就上升，省下的額度遠不夠賠。所以預設一律繼承，降階要有具體理由。
 
