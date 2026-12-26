@@ -13,7 +13,7 @@
 3. **動到實際安裝或全域設定時**（`~/.claude/settings.json`、`~/.claude/CLAUDE.md`、`~/.claude/skills`、`~/.claude/hooks`）：先備份、徵得同意、事後驗證，並能回滾。只是修改 repo 裡的安裝文件，不需要另外核准。
 4. **Windows／macOS**：共用行為的變更要評估兩個平台，需要時同步；平台專屬的修正不強迫另一邊陪改。平台專屬的坑見 README「已知的坑」。
 5. **驗證**：依變更跑相關測試，如實區分通過、沒跑與限制。測試綠燈、Codex 諮詢收據都不等於使用者授權。
-6. **commit 與 push**：都等使用者要求；push、打 tag、改 GitHub 設定要使用者同意，不需要另做帳本。
+6. **commit 與 push**：都等使用者要求；push、打 tag、改 GitHub 設定要使用者同意，不需要另做帳本。一次要求可以涵蓋多個步驟；涵蓋範圍與唯一例外（有限 auto-fix）見 `CLAUDE.md`「開發授權與停止條件」。那一段只授權 Claude 主線；被派工的 worker 不得引用它，派工簡報沒有明確授權就不 commit、不 push。
 
 **`linux/` 維持凍結**（不修改，也不為了 parity 同步）。鏡像檔（各平台 `skills/超級模式/` 底下的 `lib/gate-registration.js`、`lib/consult-answer.js`、`tests/matcher-contract.test.js`，清單以 `tests/gate-registration.test.js` 的 `MIRRORED` 為準）的測試要求逐位元相同：`lib/consult-answer.js` 自 2026-10-31 起只比 Windows＋macOS，其餘兩個仍比三平台。真的需要改其餘鏡像檔或移除 `linux/` 時，用一小批變更把集合改成 Windows＋macOS，並保留兩份之間的一致性檢查；不要為了過測試去改 `linux/`。
 
