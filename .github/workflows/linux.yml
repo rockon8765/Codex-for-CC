@@ -68,9 +68,13 @@ jobs:
 
       - name: bash -n（腳本與測試臺語法）
         run: |
+          # 不能寫成 `bash -n "$f" && echo`：&& 左邊失敗不觸發 errexit，迴圈退出碼又只看最後一個檔，
+          # 前面的檔壞了照樣綠（2026-12-26 重現過）。
+          bad=0
           for f in linux/skills/超級模式/scripts/*.sh linux/skills/超級模式/tests/*.sh; do
-            bash -n "$f" && echo "OK  $f"
+            if bash -n "$f"; then echo "OK  $f"; else echo "::error::bash -n $f"; bad=1; fi
           done
+          exit "$bad"
 
       - name: gate-cases 回歸
         run: node "linux/skills/超級模式/tests/run-gate-tests.js"
