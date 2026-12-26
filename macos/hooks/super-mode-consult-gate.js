@@ -115,6 +115,9 @@ const READONLY_SEG = [
   /^git\s+((-C\s+\S+|--no-pager|--git-dir=\S+)\s+)*(status|log|diff|show|rev-parse|blame|shortlog|describe|grep|ls-files|ls-remote|ls-tree|cat-file|config\s+(--get|--list|-l)\b|stash\s+list|worktree\s+list|reflog|branch(\s+(-a|--all|-l|--list|-v|-vv|--show-current|-r))*\s*$|tag(\s+(-l|--list))?\s*$|remote(\s+(-v|--verbose))?\s*$)/i,
   /^(ls|ll|dir|cat|type|head|tail|wc|sort|uniq|cut|tr|nl|stat|du|df|tree|pwd|cd|pushd|popd|echo|printf|date|whoami|hostname|uname|env|printenv|which|where(\.exe)?|findstr|grep|egrep|fgrep|rg|jq|diff|comm|file|less|more|sleep|true)\b/i,
   /^find\b(?!.*(-delete|-exec|-execdir|-ok|-okdir|-fprintf?|-fls|-fprint0))/i,
+  // 查程序與算雜湊（2026-12-25）：失敗 runbook 靠 pgrep 確認 codex 停了沒有。只收這三個，pkill／kill 不收；
+  // 用 (?=\s|$) 收尾，ps-restart、pgrep.sh 這種只是開頭相同的名字才不會跟著放行。
+  /^(pgrep|ps|shasum)(?=\s|$)/i,
   /^(node|python3?|ruby|php|perl)\s+(-v|--version)\s*$/i,
   /^npm\s+(view|ls|list|outdated|config\s+get|-v|--version|ping|root|prefix)\b/i,
   /^(pip3?\s+(list|show|freeze)|conda\s+(list|info)|cargo\s+(check|clippy|tree|metadata)|go\s+(vet|list|env|version)|dotnet\s+--(info|version))\b/i,
