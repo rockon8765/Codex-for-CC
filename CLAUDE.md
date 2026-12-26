@@ -14,9 +14,9 @@
 這是給 Claude 主線 session 的約定，被派工的 worker 不得引用。它不是強制閘門：`main` 沒有分支保護（2026-12-26 查證），違反時沒有機制會擋；Claude app 的 Auto-fix 是否照做也未驗證。
 
 - **一次授權**：要求某一步，就包含走到那一步的必要前置步驟，不包含後續步驟；使用者指明停在哪一步，就停在那裡。「開 PR」含 commit 與推功能分支；「走完整流程」或「做到合併」含 commit、push、開 PR、等 CI 與合併，中途不逐步重問。授權只涵蓋當次任務的變更和它的 PR：commit 前核對納入的檔案，不連帶提交其他未提交的變更；要求推既有 commit，就只推那些 commit。超級模式的里程碑 commit 也要在授權內。
-- **合併或直推前的測試**：跑這次變更的相關測試；動到 `macos/` 或共用行為時，要在 Mac 上跑（沒有 macOS CI）。結果與沒跑的項目寫進 PR，直推則寫進回報。
+- **合併或直推前的測試**：跑這次變更的相關測試；動到 `macos/` 或共用行為時，要在 Mac 上跑（`macos.yml` 只驗 repo 層與 `/bin/bash` 3.2，而且開 PR 或推上 `main` 後才跑）。結果與沒跑的項目寫進 PR，直推則寫進回報。
 - **不強制走 PR**：使用者說推 `main`，通過上一條的測試就直接推，推完看 CI 並回報；刻意先紅的 commit 不單獨推上 `main`。只說 push、沒指明目標時，推功能分支。
-- **合併條件**：沒有衝突，而且 PR 最新 commit 由 `pull_request` 觸發的 Linux 與 Windows 檢查（兩個 workflow 的全部 job）都已出現、跑完且成功。缺少、等待中、取消或結果不明都不算；推分支觸發的 Linux 檢查不能代替。用 `gh pr merge --merge --match-head-commit <已驗證的 SHA>` 合併，head 變了就重新核對。不開 auto-merge，不刪遠端分支。
+- **合併條件**：沒有衝突，而且 PR 最新 commit 由 `pull_request` 觸發的 Linux、Windows 與 macOS 檢查（三個 workflow 的全部 job）都已出現、跑完且成功。缺少、等待中、取消或結果不明都不算；推分支觸發的 Linux 檢查不能代替。用 `gh pr merge --merge --match-head-commit <已驗證的 SHA>` 合併，head 變了就重新核對。不開 auto-merge，不刪遠端分支。
 - **SKIP**：沒跑不算通過。測試或 workflow 明訂的 SKIP 照實記錄，不另外問（例如 `windows.yml` 只准 `backup-settings` 的 `copy-phase-failure-rolls-back`）；其他 SKIP 先釐清，釐清前不合併、不直推。
 - **停下來問一次**：commit 前相關測試修不好（刻意先紅的測試除外，訊息要標明）；要直推 `main`，但相關測試在本機跑不了；CI 失敗而不符合下面的 auto-fix；原因不明；要改任務範圍外的檔；要放寬斷言、刪測試或改小預期數字才會過；要動 `~/.claude`；要 force push。回報失敗項目、關鍵輸出與建議修法；使用者同意修法後，原授權繼續有效。不靠重跑 CI 換綠燈。合併或直推後 `main` 變紅只回報，不自行補推或 revert。
 - **Linux**：`linux/` 照上面的凍結規則，不因測試失敗而提議修改。動到三平台鏡像檔時照上面的鏡像規則處理，把比對集合改成 Windows＋macOS 不算放寬斷言。
