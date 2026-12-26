@@ -1081,5 +1081,11 @@
   {"name":"RV12 審查指令：看設定來源（PowerShell） allows","flagContent":"","tokenAgeMs":null,"input":{"tool_name":"PowerShell","tool_input":{"command":"git -C C:/proj config --list --show-origin --name-only"},"cwd":"C:\\proj"},"expect":"allow"},
   {"name":"RV13 審查指令：路徑含空白改用 cd allows","flagContent":"","tokenAgeMs":null,"input":{"tool_name":"Bash","tool_input":{"command":"cd \"C:/proj x\" && git -c core.hooksPath=/dev/null -c core.fsmonitor=false status --untracked-files=all --ignore-submodules=dirty"},"cwd":"C:\\proj"},"expect":"allow"},
   {"name":"RV14 審查指令：-C 路徑含空白 denies","flagContent":"","tokenAgeMs":null,"input":{"tool_name":"Bash","tool_input":{"command":"git -C \"C:/proj x\" -c core.hooksPath=/dev/null -c core.fsmonitor=false status --untracked-files=all --ignore-submodules=dirty"},"cwd":"C:\\proj"},"expect":"deny"},
-  {"name":"RV15 審查指令：看設定值（Bash） allows","flagContent":"","tokenAgeMs":null,"input":{"tool_name":"Bash","tool_input":{"command":"git -C C:/proj config --get-all include.path"},"cwd":"C:\\proj"},"expect":"allow"}
+  {"name":"RV15 審查指令：看設定值（Bash） allows","flagContent":"","tokenAgeMs":null,"input":{"tool_name":"Bash","tool_input":{"command":"git -C C:/proj config --get-all include.path"},"cwd":"C:\\proj"},"expect":"allow"},
+  {"name":"EP40 陣列寫法的賦值前綴 denies","flagContent":"","tokenAgeMs":null,"input":{"tool_name":"Bash","tool_input":{"command":"ENV[0]=1 ./x.sh"},"cwd":"C:\\proj"},"expect":"deny","expectReasonIncludes":"非唯讀指令"},
+  {"name":"EP41 陣列下標含空白 denies","flagContent":"","tokenAgeMs":null,"input":{"tool_name":"Bash","tool_input":{"command":"ENV[a b]=1 ./x.sh"},"cwd":"C:\\proj"},"expect":"deny","expectReasonIncludes":"非唯讀指令"},
+  {"name":"EP42 陣列下標巢狀、+= denies","flagContent":"","tokenAgeMs":null,"input":{"tool_name":"Bash","tool_input":{"command":"DIR[x[0]]+=1 ./x.sh"},"cwd":"C:\\proj"},"expect":"deny","expectReasonIncludes":"非唯讀指令"},
+  {"name":"EP43 env 前綴後面的陣列寫法 denies","flagContent":"","tokenAgeMs":null,"input":{"tool_name":"Bash","tool_input":{"command":"env DIR[0]=1 node x.js"},"cwd":"C:\\proj"},"expect":"deny","expectReasonIncludes":"非唯讀指令"},
+  {"name":"EP44 Monitor：陣列寫法的賦值前綴 denies","flagContent":"","tokenAgeMs":null,"input":{"tool_name":"Monitor","tool_input":{"command":"ENV[0]=1 ./x.sh"},"cwd":"C:\\proj"},"expect":"deny"},
+  {"name":"EP45 對照：引數含方括號的唯讀指令 allows","flagContent":"","tokenAgeMs":null,"input":{"tool_name":"Bash","tool_input":{"command":"ls log[0-9].txt"},"cwd":"C:\\proj"},"expect":"allow"}
 ]

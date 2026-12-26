@@ -146,7 +146,8 @@ const READONLY_SEG = [
 const SHELL_VALUE = String.raw`(?:"(?:[^"\\]|\\[^])*"|'[^']*'|\\[^]|[^\s"'\\])*`;
 // 賦值前綴：NAME=value 後面還接指令時，真正跑的是後面那個指令。白名單不分大小寫又用 \b 收尾，變數名撞到白名單字
 // （ENV、DIR、TYPE、FIND…）會整段誤放行，所以先排除；後面沒接指令的純賦值照舊。
-const ASSIGN_THEN_COMMAND_RE = new RegExp(String.raw`^\w+\+?=${SHELL_VALUE}\s+\S`);
+// 陣列寫法 ENV[0]=1 的下標可以有空白與巢狀括號，不解析：字後面緊接 [ 就不算唯讀，沒有唯讀指令長這樣。
+const ASSIGN_THEN_COMMAND_RE = new RegExp(String.raw`^\w+(?:\[|\+?=${SHELL_VALUE}\s+\S)`);
 // env 前綴：同理，拿掉 env 與它的選項、賦值，改判後面的指令。-S、-C 這類不認得的選項留在原處，會落到 default-deny。
 // 結尾的反斜線是續行：真正的指令在下一行，那一行會另外判定。
 const ENV_PREFIX_RE = new RegExp(
