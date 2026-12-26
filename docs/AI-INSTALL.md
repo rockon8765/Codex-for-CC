@@ -170,8 +170,6 @@ bash "macos/skills/超級模式/tests/super-mode-args.tests.sh"        # super-m
 bash "macos/skills/超級模式/tests/exec-last-message.tests.sh"      # codex-exec 回 0 但沒有本次最終回覆 ⇒ 46；-o 舊檔不冒充本次結果；stub codex，暫存 HOME
 bash "macos/skills/超級模式/tests/exec-report.tests.sh"            # worker 規則、單人選項、派工前後的檔案變動與摘要；stub codex，暫存 HOME
 node "tests/no-multibyte-varref.test.js"                           # 禁止 `$var` 緊接多位元組字元（部分 locale 下 bash 會併進變數名）
-# 下面三支 2026-12-22 才補進清單：在 WSL 模擬跑過（codex-check 158/158、schema 4/4；credential 只有 §15 因模擬環境做不出唯讀目錄而紅），目前這一版還沒在真 Mac 跑過。
-# FAIL 時把輸出回報使用者、由使用者判斷，先不要照「FAIL 就別安裝／回滾」處理；在真 Mac 全綠一次之後刪掉這段註記。
 bash "macos/skills/超級模式/tests/consult-credential.tests.sh"           # 憑證鑄造：合格才鑄、不合格不鑄、寫入失敗 44；其他幾支都不涵蓋鑄證；stub codex，暫存 HOME
 bash "macos/skills/超級模式/tests/consult-schema.tests.sh"               # -s 的 schema 檢查與 -p／-f 互斥；不呼叫 codex
 bash "macos/skills/超級模式/tests/codex-check.tests.sh"                  # 版本判讀、快取、能力面 baseline；stub codex／npm，暫存 HOME
@@ -656,8 +654,6 @@ bash ~/.claude/skills/超級模式/tests/project-root-marker.tests.sh    # 指�
 bash ~/.claude/skills/超級模式/tests/super-mode-args.tests.sh        # super-mode.sh 參數不合法 ⇒ exit 2；驗**剛安裝的那份**
 bash ~/.claude/skills/超級模式/tests/exec-last-message.tests.sh      # codex-exec 沒有本次最終回覆 ⇒ 46；驗**剛安裝的那份**
 bash ~/.claude/skills/超級模式/tests/exec-report.tests.sh            # worker 規則、檔案變動與摘要；驗**剛安裝的那份**
-# 下面三支 2026-12-22 才補進清單：在 WSL 模擬跑過（codex-check 158/158、schema 4/4；credential 只有 §15 因模擬環境做不出唯讀目錄而紅），目前這一版還沒在真 Mac 跑過。
-# FAIL 時把輸出回報使用者、由使用者判斷，先不要照「FAIL 就別安裝／回滾」處理；在真 Mac 全綠一次之後刪掉這段註記。
 bash ~/.claude/skills/超級模式/tests/consult-credential.tests.sh         # 憑證鑄造：合格才鑄、不合格不鑄、寫入失敗 44；其他幾支都不涵蓋鑄證；stub codex，暫存 HOME
 bash ~/.claude/skills/超級模式/tests/consult-schema.tests.sh             # -s 的 schema 檢查與 -p／-f 互斥；不呼叫 codex
 bash ~/.claude/skills/超級模式/tests/codex-check.tests.sh                # 版本判讀、快取、能力面 baseline；stub codex／npm，暫存 HOME
