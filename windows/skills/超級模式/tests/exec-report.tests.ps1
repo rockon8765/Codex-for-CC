@@ -229,6 +229,8 @@ fs.writeFileSync('中文 檔.txt', 'x\n'); fs.unlinkSync('untracked.txt'); fs.mk
   $env:XR_GIT = $gitCmd.Source
   $r = Invoke-Sut @{ Dir = $dB; Worker = "require('child_process').execFileSync(process.env.XR_GIT, ['-c','user.name=t','-c','user.email=t@example.invalid','commit','-qam','by worker']);" }
   Check "B7 worker 自己 commit 看得出來" (($r.Out -match "HEAD 改變  $head1 → [0-9a-f]{40}") -and (Test-Line $r.Out '  不再是未提交變更（改回 HEAD 或已 commit）  a.txt')) $r.Ctx
+  $head2 = (& $gitCmd.Source -C $dB rev-parse HEAD)
+  Check "B7b 說明 commit 裡的變動不算在數字裡，並給出看法" ((Test-Has $r.Out 'commit 裡的變動不算在上面的數字') -and (Test-Has $r.Out "--stat $head1 $head2")) $r.Ctx
   $dIg = Join-Path $dB "ignored\work"; Write-Utf8 (Join-Path $dIg "f.txt") "1"
   $r = Invoke-Sut @{ Dir = $dIg; Worker = "fs.writeFileSync('g.txt','2');" }
   Check "B8 工作目錄整個被忽略 ⇒ 改用檔案清單" ((Test-Has $r.Out '（工作目錄被 .gitignore 忽略，檔案清單') -and (Test-Line $r.Out '  新增  g.txt')) $r.Ctx
@@ -243,6 +245,58 @@ fs.writeFileSync('中文 檔.txt', 'x\n'); fs.unlinkSync('untracked.txt'); fs.mk
   $r = Invoke-Sut @{ Dir = $dB; Worker = "const g=(...a)=>require('child_process').execFileSync(process.env.XR_GIT,a); g('add','same.txt'); g('mv','a.txt','moved.txt');" }
   Check "B12 更名列出來源" (Test-Line $r.Out '  更名或複製  a.txt → moved.txt') $r.Ctx
   Check "B13 內容沒變、只被 git add ⇒ 不說成修改" ((Test-Line $r.Out '  只有 git 狀態改變（ M → M ）  same.txt') -and (Test-Has $r.Out '新增 0、修改 0、刪除 0、其他 2')) $r.Ctx
+
+  # 派工前就已 staged 更名的檔：worker 再動它，不能只說成更名（那是派工前就有的）。
+  function New-Renamed([string]$name) {
+    $d = New-Dir $name; Write-Utf8 (Join-Path $d "a.txt") "one`n"
+    Invoke-Git $d init -q; Invoke-Git $d add -A; Invoke-Git $d commit -q -m init; Invoke-Git $d mv a.txt moved.txt
+    return $d
+  }
+  $r = Invoke-Sut @{ Dir = (New-Renamed "ren1"); Worker = "fs.writeFileSync('moved.txt','worker\n');" }
+  Check "B14 派工前已更名、worker 改內容 ⇒ 修改" ((Test-Line $r.Out '  修改  moved.txt（派工前就有未提交的變更）') -and (Test-Has $r.Out '新增 0、修改 1、刪除 0') -and -not (Test-Has $r.Out '更名或複製')) $r.Ctx
+  $r = Invoke-Sut @{ Dir = (New-Renamed "ren2"); Worker = "fs.unlinkSync('moved.txt');" }
+  Check "B15 派工前已更名、worker 刪掉 ⇒ 刪除" ((Test-Line $r.Out '  刪除  moved.txt') -and (Test-Has $r.Out '新增 0、修改 0、刪除 1') -and -not (Test-Has $r.Out '更名或複製')) $r.Ctx
+  $r = Invoke-Sut @{ Dir = (New-Renamed "ren3") }
+  Check "B16 派工前已更名、worker 沒動 ⇒ 不列" (Test-Has $r.Out '比對範圍內沒有變動') $r.Ctx
+  $gitIn = "const g=(...a)=>require('child_process').execFileSync(process.env.XR_GIT,a);"
+  $dN = New-Dir "ren4"; Write-Utf8 (Join-Path $dN "a.txt") "one`n"
+  Invoke-Git $dN init -q; Invoke-Git $dN add -A; Invoke-Git $dN commit -q -m init
+  $r = Invoke-Sut @{ Dir = $dN; Worker = "$gitIn g('mv','a.txt','moved.txt'); fs.unlinkSync('moved.txt');" }
+  Check "B17 worker 更名後又刪掉 ⇒ 刪除，並註明原名" (Test-Line $r.Out '  刪除  moved.txt（由 a.txt 更名而來）') $r.Ctx
+
+  $r = Invoke-Sut @{ Dir = (New-Renamed "ren5"); Worker = "$gitIn g('rm','-q','-f','moved.txt');" }
+  Check "B25 派工前已更名、worker 用 git rm 刪掉 ⇒ 刪的是新檔名，不是舊檔名" ((Test-Line $r.Out '  刪除  moved.txt') -and (Test-Has $r.Out '新增 0、修改 0、刪除 1') -and ($r.Out -notmatch ' a\.txt')) $r.Ctx
+  $r = Invoke-Sut @{ Dir = (New-Renamed "ren6"); Worker = "$gitIn g('rm','-q','--cached','moved.txt');" }
+  Check "B26 派工前已更名、worker 只移出索引 ⇒ 不說成修改或刪除" ((Test-Line $r.Out '  只有 git 狀態改變（R  → ??）  moved.txt') -and (Test-Has $r.Out '新增 0、修改 0、刪除 0、其他 1')) $r.Ctx
+
+  # 只移出索引：status 對同一個檔列兩筆（D 與 ??），檔案還在。被忽略的檔只有 D 那一筆。
+  $dX = New-Dir "uncache"; foreach ($f in @('a.txt', 'b.txt', 'c.log')) { Write-Utf8 (Join-Path $dX $f) "one`n" }
+  Write-Utf8 (Join-Path $dX ".gitignore") "*.log`n"
+  Invoke-Git $dX init -q; Invoke-Git $dX add -A -f; Invoke-Git $dX commit -q -m init; Write-Utf8 (Join-Path $dX "b.txt") "two`n"
+  $r = Invoke-Sut @{ Dir = $dX; Worker = "$gitIn g('rm','-q','--cached','a.txt','c.log'); g('rm','-q','--cached','-f','b.txt'); fs.writeFileSync('b.txt','three\n');" }
+  Check "B18 移出索引、檔案還在 ⇒ 照實說，不是新增或刪除" ((Test-Line $r.Out '  移出 git 索引，檔案還在  a.txt') -and (Test-Line $r.Out '  移出 git 索引，檔案還在  c.log') -and (Test-Has $r.Out '新增 0、修改 1、刪除 0、其他 2')) $r.Ctx
+  Check "B19 派工前就髒、又改又移出索引 ⇒ 兩件都看得到" (Test-Line $r.Out '  修改  b.txt（派工前就有未提交的變更；這次另外移出 git 索引）') $r.Ctx
+  $r = Invoke-Sut @{ Dir = $dX }
+  Check "B20 派工前就移出索引、這次沒動 ⇒ 不列" (Test-Has $r.Out '比對範圍內沒有變動') $r.Ctx
+
+  # git 讀不到的地方：只印警告、退出碼仍是 0，不能當成沒有變動。
+  $dLp = New-Dir "longpath"; Write-Utf8 (Join-Path $dLp "a.txt") "one`n"
+  Invoke-Git $dLp init -q; Invoke-Git $dLp config core.longpaths false; Invoke-Git $dLp add -A; Invoke-Git $dLp commit -q -m init
+  $r = Invoke-Sut @{ Dir = $dLp }
+  Check "B21 對照：沒有讀不到的地方就不提警告" (-not (Test-Has $r.Out 'git status 有警告')) $r.Ctx
+  $deep = "let p='\\\\?\\'+process.cwd(); for (let i=0;i<5;i++) { p+='\\'+'x'.repeat(50); fs.mkdirSync(p); } fs.writeFileSync(p+'\\new.txt','n');"
+  $r = Invoke-Sut @{ Dir = $dLp; Worker = $deep }
+  Check "B22 路徑太長、git 讀不到 ⇒ 列進沒比對到" (($r.Code -eq 0) -and ($r.Out -match '沒比對到：.*git status 有警告，那些地方可能沒看到：.*could not open directory')) $r.Ctx
+  $r = Invoke-Sut @{ Dir = $dLp }
+  Check "B23 派工前就讀不到的，基準也記下" ($r.AtCall -match '(?m)^warning: .*could not open directory') ("atCall=" + $r.AtCall)
+
+  # 環境裡的 GIT_DIR 會讓 git 去看別的 repo。
+  $dG1 = New-Renamed "envother"; $dG2 = New-Dir "envmine"; Write-Utf8 (Join-Path $dG2 "mine.txt") "one`n"
+  Invoke-Git $dG2 init -q; Invoke-Git $dG2 add -A; Invoke-Git $dG2 commit -q -m init
+  $env:GIT_DIR = Join-Path $dG1 ".git"; $env:GIT_WORK_TREE = $dG1; $env:GIT_INDEX_FILE = Join-Path $dG1 ".git\index"
+  try { $r = Invoke-Sut @{ Dir = $dG2; Worker = "fs.writeFileSync('mine.txt','two\n');" } }
+  finally { Remove-Item -LiteralPath Env:GIT_DIR, Env:GIT_WORK_TREE, Env:GIT_INDEX_FILE -ErrorAction SilentlyContinue }
+  Check "B24 不理會環境裡的 GIT_DIR，只看 -Dir 所在的 repo" ((Test-Line $r.Out '  修改  mine.txt') -and ($r.AtCall -match ('(?m)^mode: git ; root: .*envmine ; HEAD: ' + (& $gitCmd.Source -C $dG2 rev-parse HEAD)))) ($r.Ctx + ' atCall=' + $r.AtCall)
 
   Write-Output "§S 派工前後的 git 在沙箱外跑，不得執行 worker 埋的指令"
   # 陷阱：worker 在自己建的 repo 裡設 filter.evil.clean，配上 .gitattributes 與改過的檔；在那個 repo 跑 git status 就會執行它。
@@ -500,7 +554,7 @@ fs.writeFileSync('.gitattributes', '* filter=\n');
   foreach ($h in $hits) { Stop-Process -Id $h.ProcessId -Force -ErrorAction SilentlyContinue }   # 都是本測試啟動的 stub（檔名含本次隨機碼）
 
   # 案數守衛：只證明沒少跑案。
-  $expected = 91
+  $expected = 105
   $ran = $script:pass + $script:fail
   Check "案數守衛：實跑 $expected 案" ($ran -eq $expected) ("實跑=" + $ran)
 }
