@@ -93,13 +93,14 @@ function Read-TextSmart([string]$path) {
 }
 
 # 跑一個有時限的外部查詢（git、codex --help）。用 .NET Process 而不是 `&`：不碰 $LASTEXITCODE、不受呼叫端 preference
-# 影響，也能逾時中止。啟動失敗或逾時丟例外，由呼叫端決定怎麼辦。
-function Invoke-Bounded([string]$file, [string]$arguments, [string]$cwd, [int]$timeoutSec) {
+# 影響，也能逾時中止。啟動失敗或逾時丟例外，由呼叫端決定怎麼辦。$envVars 只加給這個子程序。
+function Invoke-Bounded([string]$file, [string]$arguments, [string]$cwd, [int]$timeoutSec, [hashtable]$envVars = @{}) {
   $psi = New-Object System.Diagnostics.ProcessStartInfo
   $psi.FileName = $file; $psi.Arguments = $arguments; $psi.WorkingDirectory = $cwd
   $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
   $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
   $psi.StandardOutputEncoding = New-Object System.Text.UTF8Encoding $false
+  foreach ($k in $envVars.Keys) { $psi.EnvironmentVariables[$k] = [string]$envVars[$k] }
   $proc = [System.Diagnostics.Process]::Start($psi)
   try {
     $proc.StandardInput.Close()
@@ -185,28 +186,54 @@ function Get-FileScan([string]$root, $skip, [int]$max) {
   return @{ Files = $files; Skipped = $skipped }
 }
 
-# ⚠️ 以下的 git 在 Codex 沙箱外、以使用者的權限執行，而 worker 寫得到工作目錄：不得讓 git 讀 worker 能改的設定（filter.*.clean 會執行任意指令）。
+# ⚠️ 以下的 git 在 Codex 沙箱外、以使用者的權限執行，而 repo 的設定可能是 worker 寫的（這次或上次派工留下的）：不得執行設定裡指定的指令。
+#   - 一律經過 Invoke-SafeGit：--no-optional-locks 不改 index，也就不會觸發 post-index-change hook；關掉 fsmonitor。
+#     GIT_NO_LAZY_FETCH：部分複製的 repo 缺物件時會自動去抓，用的 ssh 指令也來自設定。git 2.45 以前不認得，沒有作用。
+#   - 跑 status 前停用所有 filter（Get-FilterOffEnv）。代價：Git LFS 這類檔的大小或時間變過，就會列成修改，即使內容相同。
 #   - status 帶 --ignore-submodules=dirty：只比 submodule 指到哪個 commit，不進去跑 status；它的 .git 是 worker 換得掉的。
-#   - 收工後先確認 git 目錄還是派工前那一個，才跑 status（見 Get-DirState）：-Dir 是 repo 的子目錄時，worker 可以在裡面 git init。
-# rev-parse 與 ls-files 不套用 filter。
+#   - 收工後先確認 git 目錄還是派工前那一個，才跑 status（見 Get-DirState）：-Dir 是 repo 的子目錄時，worker 可以在裡面建自己的 repo。
+$GIT_SAFE = '--no-optional-locks -c core.fsmonitor=false '
+function Invoke-SafeGit([string]$git, [string]$arguments, [string]$cwd, [hashtable]$envVars = @{}) {
+  return Invoke-Bounded $git ($GIT_SAFE + $arguments) $cwd $BASE_GIT_SEC ($envVars + @{ GIT_NO_LAZY_FETCH = '1' })
+}
+# 停用 filter 的環境變數：用 GIT_CONFIG_* 蓋過 repo 的設定。使用者自己設的 GIT_CONFIG_* 接在前面，不蓋掉。
+# 不用 -c 傳：filter 名稱可以含「=」，-c 會在那裡切斷，蓋到別的鍵。列不出設定就丟例外，呼叫端不會退回沒有防護的 status。
+function Get-FilterOffEnv([string]$git, [string]$cwd) {
+  # 列出全部再自己篩：git 的 --get-regexp 比對不到名稱含非法 UTF-8 位元組的設定，會漏列（2026-12-26 macOS 實測）。
+  $r = Invoke-SafeGit $git 'config -z --name-only --list' $cwd
+  if ($r.Code -ne 0) { throw ('git config 退出碼 ' + $r.Code) }
+  $n = 0
+  if ($env:GIT_CONFIG_COUNT -match '^\d{1,6}$') { $n = [int]$env:GIT_CONFIG_COUNT }
+  $vars = @{}
+  foreach ($k in $r.Out.Split([char]0)) {
+    # 用 .* 不用 .+：filter 的名稱可以是空字串，列出來是「filter..clean」，git 照樣會執行。
+    if ($k -cnotmatch '(?s)^filter\..*\.(clean|process|required)\z') { continue }
+    # 非法位元組讀進來會變成替代字元，用這個名稱蓋不到原本的設定。
+    if ($k.Contains([string][char]0xFFFD)) { throw 'git 設定裡有讀不出名稱的 filter' }
+    $vars["GIT_CONFIG_KEY_$n"] = $k
+    $vars["GIT_CONFIG_VALUE_$n"] = $(if ($k.EndsWith('.required', [StringComparison]::Ordinal)) { 'false' } else { '' })
+    $n++
+  }
+  if ($vars.Count) { $vars['GIT_CONFIG_COUNT'] = [string]$n }
+  return $vars
+}
 function Get-GitDirPath([string]$git, [string]$cwd) {
-  $r = Invoke-Bounded $git 'rev-parse --absolute-git-dir' $cwd $BASE_GIT_SEC
+  $r = Invoke-SafeGit $git 'rev-parse --absolute-git-dir' $cwd
   if ($r.Code -ne 0) { throw ('git rev-parse 退出碼 ' + $r.Code) }
   return $r.Out.Trim()
 }
 # 索引裡的 submodule（mode 160000）。沒有變動的不會出現在 status 裡，要從索引找，才能列進「沒比對到」。
 function Get-SubmodulePaths([string]$git, [string]$top) {
-  $r = Invoke-Bounded $git '--no-optional-locks -c core.fsmonitor=false ls-files -s -z' $top $BASE_GIT_SEC
+  $r = Invoke-SafeGit $git 'ls-files -s -z' $top
   if ($r.Code -ne 0) { throw ('git ls-files 退出碼 ' + $r.Code) }
   foreach ($l in $r.Out.Split([char]0)) {
     if ($l.StartsWith('160000 ', [StringComparison]::Ordinal)) { $l.Substring($l.IndexOf([char]9) + 1) }
   }
 }
-# git 的 HEAD 與 status。逐檔列出未追蹤的檔；--no-optional-locks 不改 index，關掉 fsmonitor 免得另起常駐程序。
+# git 的 HEAD 與 status。逐檔列出未追蹤的檔。
 function Get-GitScan([string]$git, [string]$cwd, [string]$top) {
-  $pre = '--no-optional-locks -c core.fsmonitor=false '
-  $h = Invoke-Bounded $git ($pre + 'rev-parse --verify -q HEAD') $cwd $BASE_GIT_SEC
-  $st = Invoke-Bounded $git ($pre + 'status --porcelain -z --untracked-files=all --ignore-submodules=dirty') $cwd $BASE_GIT_SEC
+  $h = Invoke-SafeGit $git 'rev-parse --verify -q HEAD' $cwd
+  $st = Invoke-SafeGit $git 'status --porcelain -z --untracked-files=all --ignore-submodules=dirty' $cwd (Get-FilterOffEnv $git $cwd)
   if ($st.Code -ne 0) { throw ('git status 退出碼 ' + $st.Code) }
   $files = New-Object 'System.Collections.Generic.Dictionary[string,object]' ([StringComparer]::OrdinalIgnoreCase)
   $parts = $st.Out.Split([char]0)
@@ -240,9 +267,9 @@ function Get-DirState([string]$cwd, $before) {
     $git = Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($git) {
       try {
-        $top = Invoke-Bounded $git.Source 'rev-parse --show-toplevel' $cwd $BASE_GIT_SEC
+        $top = Invoke-SafeGit $git.Source 'rev-parse --show-toplevel' $cwd
         # 整個工作目錄都被 .gitignore 忽略時，git status 什麼都看不到，改用檔案清單。
-        $ign = Invoke-Bounded $git.Source 'check-ignore -q .' $cwd $BASE_GIT_SEC
+        $ign = Invoke-SafeGit $git.Source 'check-ignore -q .' $cwd
         if ($ign.Code -eq 0) { $why = '工作目錄被 .gitignore 忽略' }
         elseif ($top.Code -eq 0 -and $top.Out.Trim()) {
           $rootPath = $top.Out.Trim().Replace('/', '\')
@@ -684,7 +711,7 @@ if ($code -eq 0) {
   # codex 成功但沒有本次的最終回覆 → 不得回報成功：主線收工後靠它、git status 與完整變更驗收，缺件等於沒有驗收材料。
   if (-not $lastOk) {
     [Console]::Error.WriteLine('EXEC_LAST_MESSAGE_MISSING: codex 成功 (exit 0)，但沒有產生本次的最終回覆（' + $lastRun +
-      ' 不存在或只有空白）。worker 可能已經改檔：先核對 git status／git diff 與逐字稿，不要直接重派。' + $staleNote +
+      ' 不存在或只有空白）。worker 可能已經改檔：先核對 git status／git diff（跑法見 orchestration「審查時怎麼跑 git」）與逐字稿，不要直接重派。' + $staleNote +
       ' transcript: ' + $log)
     foreach ($l in $changeLines) { [Console]::Error.WriteLine($l) }
     exit 46

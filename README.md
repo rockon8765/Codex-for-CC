@@ -54,7 +54,6 @@
   - **非 git 目錄的比對**：macOS 比大小、mtime、ctime，不算雜湊，上限 100 萬個項目、走訪 60 秒（30 萬檔實測，本機目錄每次 2 到 8 秒、雲端同步目錄 12 到 13 秒）；只碰過時間的檔也會列成修改，只有 ctime 變的另外計數。Windows 對小檔另算雜湊，上限 20,000 個檔、列檔 20 秒。清單的保存也不同：Windows 寫進逐字稿的 `BASELINE` 段；macOS 只留在逐字稿目錄的 `.base` 檔，正常收尾就刪，腳本中途被殺時可以拿來補做比對。
   - **git 目錄裡派工前就有未提交變更的檔**：macOS 只比大小與時間，Windows 另比雜湊。
   - **`-d`／`-Dir` 是家目錄或它的上層**：macOS 不做基準（印「無基準」），git 頂層是家目錄時也改用檔案清單、只看 `-d` 底下；Windows 只擋磁碟根。
-  - **派工前後的 `git status`**：它在沙箱外執行，而 git 設定可能是 worker 寫的。兩平台都不進 submodule，工作目錄的 git 目錄在派工期間換掉就不跑。macOS 另外停用 filter、不自動抓缺少的物件，代價是 Git LFS 這類檔只要大小或時間變過，就可能列成修改。Windows 沒有這兩道：worker 在**上一次**派工留在 `-Dir` 子目錄的 `.git`，這次派工前的比對會照它的設定執行 filter，所以看到「git 目錄換了」時，先處理那個 `.git` 再派工。
   - **報告檔**：macOS 帶 `-o` 時另寫 `<-o>.report.txt`，開始就寫「尚未收尾」，收尾換成摘要；Windows 的摘要只在 stdout／stderr。
   - **重派條件**：macOS 的腳本每次收工都印；Windows 只寫在 `orchestration.md`。
   - **worker 規則**：macOS 版多一條沙箱限制（見「已知的坑」）。
