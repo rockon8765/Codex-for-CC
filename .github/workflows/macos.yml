@@ -1,0 +1,57 @@
+# macOS 原生回歸 —— 只跑 repo 層：macos/skills/超級模式/tests/ 全部測試，加 macos/ 的語法檢查。
+#
+# 步驟本體、測試清單與各支的成功摘要行在 .github/scripts/macos-ci.sh。
+#
+# 沒有涵蓋（綠燈不代表這些也好）：
+#   * live 安裝、真的 codex、Claude Code 實際叫用 hook。
+#   * /bin/bash 3.2 以外的 bash（例如 Homebrew 的 5.x）、Intel Mac、使用者目前的 macOS 版本。
+#   * tests/ 頂層的共用測試：由 linux.yml 與 windows.yml 跑。
+name: macos
+
+# 不設 paths 過濾，理由同 windows.yml：被跳過的 workflow 若日後設成 required check，會一直停在 Pending。
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  suite:
+    # 釘版本，不用會自動換代的 macos-latest。實際映像版本由 preflight 印進 log。
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      # 兩個 SHA 與 linux.yml、windows.yml 相同（2026-12-26 以 `gh api repos/<r>/git/ref/tags/<tag>` 核對）。
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # 只讀 repo、不推東西；不把 token 留在 git config 給後續步驟使用。
+          persist-credentials: false
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+
+      - name: 守衛：PATH 前置 /bin/bash 與金絲雀 codex
+        run: bash .github/scripts/macos-ci.sh setup
+
+      - name: 守衛與環境證據（沒有 ~/.claude、codex 是金絲雀、bash 是 3.2）
+        run: bash .github/scripts/macos-ci.sh preflight
+
+      - name: bash -n 與 node --check
+        run: bash .github/scripts/macos-ci.sh lint
+
+      - name: 測試（退出碼＋成功摘要行）
+        run: bash .github/scripts/macos-ci.sh suite
+
+      - name: 守衛：金絲雀沒被叫到、仍沒有 ~/.claude
+        if: always()
+        run: bash .github/scripts/macos-ci.sh postflight

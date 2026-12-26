@@ -37,7 +37,7 @@
 | 執行腳本 | `*.ps1` | `*.sh` |
 | Codex CLI 位置 | `C:\npm\codex.cmd`（寫死） | `PATH` 上的 `codex`（Homebrew npm global） |
 | Gate 拒絕機制 | stderr ＋ exit 2 | stderr ＋ exit 2 |
-| 自動測試 | `windows.yml` CI，只跑 repo 層測試 | **無 macOS CI**：只有鏡像檔的逐位元一致性在 `linux.yml`／`windows.yml` 受檢，其餘回歸（`.sh` 腳本、e2e）改壞了遠端不會攔，靠人工在本機跑 |
+| 自動測試 | `windows.yml` CI，只跑 repo 層測試 | `macos.yml` CI，只跑 repo 層測試，而且只驗內建的 `/bin/bash` 3.2；鏡像檔的逐位元一致性由 `linux.yml`／`windows.yml` 檢查 |
 
 兩個平台的 CI 都只跑 repo 層，不驗證你電腦上實際安裝的那一份；那要靠 AI-INSTALL 的 live 驗證加上新 session 實測（見「安裝」的完成條件）。
 
