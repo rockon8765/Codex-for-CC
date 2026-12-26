@@ -20,16 +20,17 @@ token="$CLAUDE/.super-mode-consult-ok"
 logdir="$CLAUDE/super-mode-logs"
 KEEP_DAYS=14
 
-# 逐字稿檔名白名單＝codex-consult.sh／codex-exec.sh 實際產生的檔名（Windows 版用同一條）：
+# 逐字稿檔名白名單＝codex-consult.sh／codex-exec.sh 實際產生的檔名（Windows 版沒有 .base 那兩種，其餘相同）：
 #   codex_consult_<YYYYmmdd>_<HHMMSS>_<後綴>.txt
 #   codex_exec_<YYYYmmdd>_<HHMMSS>_<後綴>.txt、codex_exec_<YYYYmmdd>_<HHMMSS>_<後綴>_last.txt
+#   codex_exec_<YYYYmmdd>_<HHMMSS>_<後綴>.base、….base.head（派工前基準；正常收尾就刪，腳本中途被殺才會留下）
 #   後綴＝恰好 6 位小寫 hex（uuidgen／od）；只有 consult 在 uuidgen 與 od 都不可用時退回
 #   PID（純數字，長度不定），exec 沒有這個 fallback。2026-07-02 初版（1827df3，Windows）沒有
 #   後綴，所以後綴是選配。比對區分大小寫。
 #   2026-10-15 收緊（使用者裁決）：後綴原本接受任意長度 hex，現在只認上述產生格式，
 #   `codex_exec_<時間戳>_cafe.txt` 這類短／長後綴的檔不再刪。
 # ⚠️ 字元類刻意逐一列舉、不寫 [0-9] 這種範圍：範圍在部分 locale 下依定序比對，不保證只含 ASCII。
-TRANSCRIPT_RE='^codex_(consult_[0123456789]{8}_[0123456789]{6}(_([0123456789abcdef]{6}|[0123456789]+))?|exec_[0123456789]{8}_[0123456789]{6}(_[0123456789abcdef]{6})?(_last)?)\.txt$'
+TRANSCRIPT_RE='^codex_(consult_[0123456789]{8}_[0123456789]{6}(_([0123456789abcdef]{6}|[0123456789]+))?|exec_[0123456789]{8}_[0123456789]{6}(_[0123456789abcdef]{6})?(_last)?)\.txt$|^codex_exec_[0123456789]{8}_[0123456789]{6}_[0123456789abcdef]{6}\.base(\.head)?$'
 
 # 檔案大小（bytes）；取不到就印空字串。用 stat、**不開檔**：不可讀的檔取得到大小，
 # 路徑被換成 FIFO 也不會卡住。BSD stat（macOS）在前，GNU 的寫法在後。
@@ -86,7 +87,7 @@ sweep_transcripts() {
     fi
   done < <(
     rc=0
-    find "$logdir" -maxdepth 1 -type f \( -name 'codex_consult_*.txt' -o -name 'codex_exec_*.txt' \) \
+    find "$logdir" -maxdepth 1 -type f \( -name 'codex_consult_*.txt' -o -name 'codex_exec_*.txt' -o -name 'codex_exec_*.base' -o -name 'codex_exec_*.base.head' \) \
       -mtime +"$KEEP_DAYS" -print0 || rc=$?
     printf 'FIND_RC=%s\0' "$rc"
   )

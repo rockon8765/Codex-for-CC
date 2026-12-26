@@ -29,12 +29,12 @@ gate 只檢查諮詢憑證的時效與 repo 綁定：它不讀裁決、不驗證
 1. **不可逆動作前先諮詢**（commit／push／deploy／刪除；不確定算不算不可逆 → 先問）。節奏與簡報見 §3.5。
 2. **Codex 回 `BLOCK` 時先回報使用者，被否決的動作與依賴它的後續動作都不做。** 批次諮詢時，明列每個待執行動作；其他明確獲准、可獨立執行且已有使用者授權的工作可以繼續，未獲回答的重大動作不得自行視為 ALLOW。裁決已明列可自行核實的解除條件時，完成並記錄驗證後可繼續；其餘情況只針對修正後的爭議動作重問一次，仍有爭議就交由使用者裁決。Claude 可以反駁、調和及提出替代方案，但不得自行推翻仍有效的 BLOCK。憑證是諮詢收據、不是動作授權：`BLOCK:` 一樣會鑄造憑證並解鎖 20 分鐘。首行不合格式時整份回覆都不算裁決：照 §3.5 重問，取得合法首行前不執行。
 3. **攔不到不等於允許。** matcher 沒列到的內建工具（例如跨 session 外發的 `SendMessage`）與已放行程序內部衍生的動作（test runner 的子程序、shell／MCP 自己再呼叫的東西）不會進 hook；會改變狀態就照第 1 條先諮詢。
-4. **每一步只有一個 worker pool 寫檔。** 預設 Codex 寫程式；Claude 的 Workflow agents 與子代理只做不寫檔的研究、規劃、審查（§5）。
-5. **子代理不呼叫 Codex。** Workflow／subagent 不跑 `codex-consult.sh`／`codex-exec.sh`；被 gate 擋下時回報主線就停手，由主線統一諮詢與派工，也不自行關模式或改白名單。子代理要跑 build／verify 同樣交給主線。
-6. **Codex 交回後一定 review**（正確性／符合 spec／安全），不合格退回重做。先核對 worker 最終回覆（`_last.txt`）、`git status`（含未追蹤與已 staged 的檔）與完整變更集合，再逐條驗收 AC；驗收證據不足時補讀相關檔案或逐字稿。`codex-exec` 回非零碼（特別是 exit 46）時結果不明，worker 可能已經改檔：先核對上述狀態與外部狀態，不自動重派。派工失敗就退回重派或回報使用者；未經使用者同意，Claude 不接手實作。
+4. **每一步只有一個 worker pool 寫檔。** 預設 Codex 寫程式，worker 可以自己開子代理分工，但同一個檔案只由一個代理寫；要限定單人執行，派工帶 `--single-agent`。Claude 的 Workflow agents 與子代理只做不寫檔的研究、規劃、審查（§5）。
+5. **Claude 的子代理不呼叫 Codex。** Workflow／subagent 不跑 `codex-consult.sh`／`codex-exec.sh`；被 gate 擋下時回報主線就停手，由主線統一諮詢與派工，也不自行關模式或改白名單。子代理要跑 build／verify 同樣交給主線。
+6. **Codex 交回後一定 review**（正確性／符合 spec／安全），不合格退回重做（先看重派上限，見續行規則）。`exec OK` 只代表程序跑完，不代表任務完成。先讀摘要（帶 `-o` 時在 `<-o>.report.txt`，否則在 stdout），再核對 worker 最終回覆全文（`-o` 或 `_last.txt`）、`git status`（含未追蹤與已 staged 的檔）與完整變更集合，再逐條驗收 AC；非 git 目錄改用摘要的檔案變動清單，直接打開檔案核對（orchestration §3「交回後怎麼核對」）；驗收證據不足時補讀相關檔案或逐字稿。`codex-exec` 回非零碼（特別是 exit 46）時結果不明，worker 可能已經改檔：先核對上述狀態與外部狀態，不自動重派。派工失敗就退回重派或回報使用者；未經使用者同意，Claude 不接手實作。
 
 ## 續行規則
-在已授權範圍內持續完成可獨立進行的工作，直到驗收與回寫完成。背景執行中（consult 逾時轉背景、exec 派工）不重派、不宣告完成，等完成通知。遇到 BLOCK、必要授權缺失或執行結果不明時，依例外程序處理：BLOCK → 核心規則第 2 條（先回報，不受影響的已獲准工作照做）；授權缺失 → 回報使用者；結果不明 → 核心規則第 6 條；被 gate 擋下 → 下方「被擋時」。
+在已授權範圍內持續完成可獨立進行的工作，直到驗收與回寫完成。背景執行中（consult 逾時轉背景、exec 派工）不重派、不宣告完成，等完成通知。沒等到派工的完成通知、中止了派工，或要重派之前，先照 orchestration「失敗 runbook」確認已停工、沒超過重派上限。遇到 BLOCK、必要授權缺失或執行結果不明時，依例外程序處理：BLOCK → 核心規則第 2 條（先回報，不受影響的已獲准工作照做）；授權缺失 → 回報使用者；結果不明 → 核心規則第 6 條；被 gate 擋下 → 下方「被擋時」。
 
 ## 指令速查
 用 Bash 工具直接呼叫腳本（不要包進 `zsh -c "…"`、`timeout …` 這類寫法，會被擋）。簡報用 Write 工具寫進 scratchpad，再以 `-f` 傳入（inline `-p` 已 deprecated）。`-d` 給專案根，與 `--scope` 同一根。旗標是 POSIX 寫法，Windows 版的拼法（`-Off`、`-NoCredential` 這類）會以 exit 2 結束。鑄憑證的諮詢，簡報結尾要求最終回覆第一行是 `ALLOW: <理由>` 或 `BLOCK: <理由>`。
@@ -47,7 +47,7 @@ gate 只檢查諮詢憑證的時效與 repo 綁定：它不讀裁決、不驗證
 | 只清舊逐字稿 | `super-mode.sh cleanup [--dry-run]` | 前景 |
 | 里程碑或不可逆動作前諮詢 | `codex-consult.sh -d <repo> -f <brief>` | 前景，`timeout` 360000ms；逾時通常自動轉背景，等通知（例外見 §3） |
 | 討論（不鑄憑證） | 同上，加 `-n` | 同上 |
-| 派工（要先有憑證） | `codex-exec.sh -d <repo> -f <brief> -q` | `run_in_background: true` |
+| 派工（要先有憑證） | `codex-exec.sh -d <repo> -f <brief> -q -o <本次專用路徑>` | `run_in_background: true`；收工先讀 `<-o>.report.txt` |
 | 派工前檢查 Codex | `codex-check.sh` | 前景，`timeout` 360000ms |
 
 ## 被擋時
@@ -74,7 +74,7 @@ gate 只檢查諮詢憑證的時效與 repo 綁定：它不讀裁決、不驗證
 - 同步＝第一次派工時單向生成 repo 根目錄的 `AGENTS.md`，只放精選共用規範。repo 沒有 `CLAUDE.md`（或 Project instructions 設為 `claude-md-and-agents-md`）時，Claude Code 也可能把這份 AGENTS.md 當專案指示載入給 orchestrator 自己（條件見載入註記）；生成前先讀 orchestration §2 的載入註記與範本。
 
 ## 3. 指揮 Codex CLI（執行層）
-- **逾時與長跑**：`codex-consult.sh`／`codex-check.sh` 前景跑，Bash 工具 `timeout` 設 360000ms（6 分鐘）；Codex 是推理模型，常超過工具預設的 2 分鐘。consult 耗時依 Codex 端模型與 effort 而定，`ultra` 下通常超過 6 分鐘；超過時工具自動轉背景、完成後通知，照續行規則等通知。進行中的逐字稿是 0 bytes 屬正常（stdout 只承載最終回覆），不要以空檔判失敗。不會自動轉背景的情況（`--bare`、`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`）與 unattended session 的背景時限見 orchestration §3「逾時與長跑」。`codex-exec.sh` 派工用 `run_in_background: true` 加 `-q`（重任務常超過前景時限；`-q` 讓 stdout 只回一行摘要、不回灌逐字稿）。逐字稿與最終回覆落地 `~/.claude/super-mode-logs/`。
+- **逾時與長跑**：`codex-consult.sh`／`codex-check.sh` 前景跑，Bash 工具 `timeout` 設 360000ms（6 分鐘）；Codex 是推理模型，常超過工具預設的 2 分鐘。consult 耗時依 Codex 端模型與 effort 而定，`ultra` 下通常超過 6 分鐘；超過時工具自動轉背景、完成後通知，照續行規則等通知。進行中的諮詢逐字稿是 0 bytes 屬正常（stdout 只承載最終回覆），不要以空檔判失敗；派工的逐字稿一開始就有 `DISPATCH` 與 `BASELINE` 段，之後到 codex 結束前不再增加也屬正常。不會自動轉背景的情況（`--bare`、`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`）與 unattended session 的背景時限見 orchestration §3「逾時與長跑」。`codex-exec.sh` 派工用 `run_in_background: true` 加 `-q`（重任務常超過前景時限；`-q` 讓 stdout 只回摘要、不回灌逐字稿）。逐字稿與最終回覆落地 `~/.claude/super-mode-logs/`。
 - **派工前確認 Codex 版本與能力面**：跑 `scripts/codex-check.sh`。「有新版」是情報、不是更新指令：更新可能造成參數、外掛或行為漂移，先問使用者。漂移警示是提醒、不是閘門。快取與 `-f`／`--update-baseline` 的判讀見 orchestration §3。
 - **派工也要憑證**：`codex-exec.sh` 是 workspace-write 執行者，gate 不會無條件放行，派工前要有 20 分鐘內的憑證（先做 §3.5 諮詢）。每步產一份自足的任務簡報；少了驗收條件或輸出合約，交回的東西無法機器驗收（格式見 orchestration §3）。
 - **交回後的審查**照核心規則第 6 條。分級見 orchestration §5：預設單線審查，安全敏感或架構層變更才開三鏡頭。逐字稿只在驗收證據不足、退回重做或除錯時抽段讀。
