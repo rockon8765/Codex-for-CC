@@ -182,8 +182,16 @@ codex_exec_20200101_000000_abcdef.txt
 codex_exec_20200101_000000_abcdef_last.txt
 codex_consult_20200101_000001_12345.txt
 codex_consult_20200101_000002.txt
-codex_exec_20200101_000003_last.txt"
+codex_exec_20200101_000003_last.txt
+codex_exec_20200101_000000_abcdef.base
+codex_exec_20200101_000000_abcdef.base.head"
+# ↑ 最後 2 個：macOS codex-exec 的派工前基準，腳本中途被殺時才會留下（2026-12-26）。
 KEEP_OLD="notes.txt
+codex_exec_20200101_000000_cafe.base
+codex_exec_20200101_000000.base
+codex_exec_20200101_000000_abcdef.head
+codex_exec_20200101_000000_abcdef_last.base
+codex_consult_20200101_000000_abcdef.base
 acceptance-evidence.json
 codex_consult_keep.txt
 codex_consult_20200101_000000_abcdef.md
@@ -217,8 +225,8 @@ run_off "$h1"
 basics "1" "$h1"
 chk "1 乾淨情境 stderr 不得有 OFF_CLEANUP_ERROR" "$(hasnt "$ERR" OFF_CLEANUP_ERROR)" "err=${ERR}"
 # off 有清到檔時要在 stdout 報數字（2026-12-15）：實機一次 off 無聲刪掉 557 份，只印 super mode: OFF。
-# 6 個 DEL ＋ 1 個 16 天前的檔 ＝ 7。off 不取檔案大小，所以這一行沒有 bytes=。
-chk "1 stdout 報 transcript cleanup (off): deleted=7 failed=0" "$(has "$OUT" "transcript cleanup (off): deleted=7 failed=0")" "out=${OUT}"
+# 8 個 DEL ＋ 1 個 16 天前的檔 ＝ 9。off 不取檔案大小，所以這一行沒有 bytes=。
+chk "1 stdout 報 transcript cleanup (off): deleted=9 failed=0" "$(has "$OUT" "transcript cleanup (off): deleted=9 failed=0")" "out=${OUT}"
 chk "1 off 的清理行不含 bytes=" "$(hasnt "$OUT" "bytes=")" "out=${OUT}"
 for n in $DEL codex_exec_20200101_000004_abcdef.txt; do
   chk "1 刪：${n}" "$(yes_if [ ! -e "$l1/$n" ])" "超過 14 天的逐字稿沒被刪"
@@ -432,11 +440,11 @@ chk "15 stdout 與舊版相同（只有 super mode: OFF）" "$(yes_if [ "$OUT" =
 chk "15 近期逐字稿仍在" "$(yes_if exists "$l15/$RECENT15")"
 
 # 案數守衛：只證明「沒少跑案」，不證明案子有牙齒（牙齒見檔頭參數用法）。
-# §0 1 + §1 (4+1+2+7+17+3+2+3=39) + §2 (4+6=10) + §3 (4+5=9，或 Darwin 缺 chflags 的 1，或 SKIP 的 0)
+# §0 1 + §1 (4+1+2+9+22+3+2+3=46) + §2 (4+6=10) + §3 (4+5=9，或 Darwin 缺 chflags 的 1，或 SKIP 的 0)
 # + §4 (4+5=9) + §5 (4+2=6) + §6 (4+1=5)
 # + §7 (4+7+3=14) + §8 (3+3+4+3=13) + §9 (9+3=12) + §10 (6+3=9) + §11 3 + §12 (3+3=6)
 # + §13 7 + §14 7 + §15 2
-expected=143
+expected=150
 if [ "$native_ran" = "1" ]; then expected=$((expected+9))
 elif [ "$native_ran" = "darwin_missing" ]; then expected=$((expected+1)); fi
 ran=$((pass+fail))

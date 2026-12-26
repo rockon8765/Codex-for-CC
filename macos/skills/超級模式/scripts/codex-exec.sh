@@ -1,20 +1,38 @@
 #!/usr/bin/env bash
-# 超級模式 §3 dispatch: hand a task brief to Codex to execute (workspace-write).
-# After it returns, Claude MUST review (SKILL 核心規則第 6 條): _last.txt + git status (untracked and
-# staged files included) + the full change set. Read the full log only when that evidence is not enough.
-# Usage:
-#   codex-exec.sh -d <dir> -f <brief-file> [-q] [-o <out>] [-s <schema.json>]
-#   codex-exec.sh -d <dir> -p "<brief>"   (DEPRECATED stage 1: warns, still runs;
-#                                          -p together with -f is now a hard error)
-#   -q  quiet: stdout 只印一行摘要（配 run_in_background 派工建議一律帶）
+# 超級模式 §3 派工：把任務簡報交給 Codex 執行（workspace-write 沙箱）。
+# 用法（一律 run_in_background:true；重任務常超過前景時限。gate 不無條件放行本腳本）：
+#   codex-exec.sh -d <dir> -f <brief-file> -q -o <本次專用的路徑> [-s <schema.json>] [--single-agent] [--no-worker-rules]
+#
+# 收工後先讀 <-o>.report.txt，再讀 -o：
+#   `exec OK` 與退出碼 0 只代表程序跑完，worker 說沒完成也一樣。報告裡有派工前後的檔案變動、沒比對到的範圍、還沒驗的項目、
+#   何時可以重派。背景通知不會帶到這些內容。接著打開變動的檔逐條驗收（SKILL 核心規則第 6 條）。
+#   報告一開始就寫成「尚未收尾」；沒等到完成通知時照它給的指令查 codex 還在不在，確認停了再決定要不要重派。
+#   每次派工用不同的 -o；兩次共用同一個，回覆與報告會互相覆蓋。沒帶 -o 就沒有報告檔，同樣的內容在 stdout。
+#
+# 寫簡報前：預設沙箱裡，worker 可能無法綁定本機連接埠（含 127.0.0.1）、啟動瀏覽器或其他圖形程式、查程序（ps），
+#   也不能寫 -d 以外的位置。需要這些的步驟由主線先做或事後補驗，不要寫成驗收條件。
+#
+#   -d  工作目錄（專案根）
+#   -f  簡報檔。-p "<brief>" 已 deprecated：會警告但仍執行，和 -f 一起給是錯誤。
+#   -q  quiet：stdout 只印摘要、不回灌逐字稿
 #   -o  派工成功時，最終回覆另存一份到這個路徑。codex 一律先寫本次專屬的
 #       ~/.claude/super-mode-logs/codex_exec_<ts>_last.txt（--output-last-message），exit 0、逐字稿完整、
 #       確認有內容才複製過去；失敗時這個檔不動，本次回覆只留在 _last.txt。
-#   codex 回 0 但沒有本次最終回覆 → exit 46 + EXEC_LAST_MESSAGE_MISSING；複製到 -o 失敗 → exit 46 + EXEC_OUTFILE_FAILED。
-#   -s  JSON schema 檔路徑(--output-schema, opt-in)：讓最終回覆符合固定結構、好機器驗收
-# 派工一律 run_in_background:true（重任務常超過前景時限）。gate 不無條件放行本腳本(I4)。
+#   -s  JSON schema 檔路徑（--output-schema）：讓最終回覆符合固定結構、好機器驗收
+#   --single-agent     限定 worker 單人執行（傳 --no-subagents）；CLI 不認得這個旗標就停下、不派工
+#   --no-worker-rules  不自動附 references/worker-rules.md（角色、寫入範圍、動作安全、分工、沙箱限制）。
+#                      這時簡報要自己寫動作安全，例如不得 commit、不得刪除既有資料。
+#
+# 逐字稿 ~/.claude/super-mode-logs/codex_exec_<ts>.txt 的段落依序是 DISPATCH、BASELINE（呼叫 codex 之前就寫好）、
+# CODEX OUTPUT、STDERR（codex 結束後才寫）、CHANGES（派工前後的檔案差異）。
+# 退出碼：原樣傳回 codex 的退出碼。46＝逐字稿或暫存 I/O 有問題（EXEC_TRANSCRIPT_*）、codex 回 0 但沒有本次最終回覆
+# （EXEC_LAST_MESSAGE_MISSING），或寫不進 -o（EXEC_OUTFILE_FAILED）。2＝參數不合，沒有呼叫 codex。
+# stderr 沒有「開始派工」那一行，就代表沒有呼叫 codex（簡報檔不存在、選項缺值時退出碼是 1）。
 set -euo pipefail
-dir="" prompt="" pfile="" outfile="" quiet="0" schema=""
+# 印一行到 stderr 後繼續跑的地方一律用它。讀取端提早關閉（例如 `2>&1 | head -1`）時，寫入會收到 SIGPIPE：
+# 包在子 shell 裡只死那個子 shell，整支腳本不會以 141 結束。
+say_err() { ( printf '%s\n' "$1" >&2 ) || true; }
+dir="" prompt="" pfile="" outfile="" quiet="0" schema="" no_rules="0" single="0"
 while [ $# -gt 0 ]; do
   case "$1" in
     -d|--dir) dir="${2:-}"; shift 2 ;;
@@ -23,6 +41,8 @@ while [ $# -gt 0 ]; do
     -o|--out) outfile="${2:-}"; shift 2 ;;
     -q|--quiet) quiet="1"; shift ;;
     -s|--schema-file) schema="${2:-}"; shift 2 ;;
+    --no-worker-rules) no_rules="1"; shift ;;
+    --single-agent) single="1"; shift ;;
     *) echo "unknown arg: $1" >&2; exit 2 ;;
   esac
 done
@@ -34,7 +54,7 @@ fi
 if   [ -n "$pfile" ]; then p="$(cat "$pfile")"
 elif [ -n "$prompt" ]; then
   p="$prompt"
-  echo "[DEPRECATED] -p/--prompt(inline) 將於未來版本改為錯誤。inline 簡報含 ; | & 等標點會被 consult-gate 的指令解析誤判成串接指令而擋下。請改用 -f <brief-file>：簡報寫進 scratchpad(gate 豁免路徑)再傳路徑。" >&2
+  say_err "[DEPRECATED] -p/--prompt(inline) 將於未來版本改為錯誤。inline 簡報含 ; | & 等標點會被 consult-gate 的指令解析誤判成串接指令而擋下。請改用 -f <brief-file>：簡報寫進 scratchpad(gate 豁免路徑)再傳路徑。"
 else echo "need -f <brief-file> (preferred) or -p (deprecated)" >&2; exit 2; fi
 # ⚠️ 不用 `[ -n "${p//[[:space:]]/}" ]`：bash 3.2（macOS 內建的 /bin/bash）在 UTF-8 locale 下對含空白的
 #    大字串做樣式取代是平方時間——19.5 KB 中文簡報實測 47 秒，還沒呼叫 codex 就卡住（2026-12-15 實測；
@@ -43,6 +63,23 @@ case "$p" in
   *[![:space:]]*) ;;
   *) echo "brief is empty" >&2; exit 2 ;;
 esac
+
+# 固定的 worker 規則接在簡報前面（2026-12-25）：實際派工的簡報常沒照範本寫，規則放在範本裡送不到 worker。
+# 規則檔讀不到只警告、照原簡報派工。
+rules_state="關閉（--no-worker-rules）"
+if [ "$no_rules" != "1" ]; then
+  rules_file="$(cd "$(dirname "$0")" && pwd)/../references/worker-rules.md"
+  rules="$(cat "$rules_file" 2>/dev/null || true)"
+  case "$rules" in
+    *[![:space:]]*)
+      if [ "$single" = "1" ]; then rules="${rules}"$'\n'"- **本次限定單人執行**：不開子代理，全部自己做。"; fi
+      p="${rules}"$'\n\n---\n\n'"${p}"
+      rules_state="已附上" ;;
+    *)
+      rules_state="沒附上（找不到或讀不到規則檔）"
+      say_err "EXEC_WORKER_RULES_MISSING: 讀不到 ${rules_file}，改用原簡報派工（worker 不會收到固定規則）。" ;;
+  esac
+fi
 
 # -o：目標在呼叫 codex **之前**就驗（2026-11-18）。等派工跑完才發現寫不進去，worker 已經改完檔了。
 # 相對路徑以呼叫端的 cwd 解析（交付由本腳本做，不再交給 codex 配合 -C 解讀）。
@@ -60,6 +97,19 @@ if [ -n "$schema" ]; then
   node -e 'JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"))' "$schema" \
     || { echo "schema is not valid JSON: $schema" >&2; exit 2; }
   schema_args=(--output-schema "$schema")
+fi
+
+# --single-agent：Codex CLI 0.179.0 起才有 --no-subagents，舊版會直接報參數錯誤。先問 --help；不支援或問不到就停，
+# 不默默改成可開子代理的派工。⚠️ 用 here-string，不接 `| grep -q`：pipefail 之下命中反而可能被判成沒命中。
+solo_args=()
+if [ "$single" = "1" ]; then
+  codex_help="$(codex exec --help 2>/dev/null < /dev/null || true)"
+  if ! grep -qE '^[[:space:]]*--no-subagents([^-0-9A-Za-z]|$)' <<< "$codex_help"; then
+    echo "--single-agent：從 codex exec --help 查不到 --no-subagents（0.179.0 起才有；也可能是 codex 跑不起來），無法限定單人執行。**尚未呼叫 codex**。請更新 CLI，或拿掉 --single-agent。" >&2
+    exit 2
+  fi
+  solo_args=(--no-subagents)
+  rules_state="${rules_state}；限定單人執行（已傳 --no-subagents）"
 fi
 
 # 專案指示根（2026-10-20）：非 git 專案以子目錄當 -d 時，codex 找不到 project root（預設標記
@@ -151,6 +201,53 @@ if ! printf '%s' "$p" > "$brief_tmp" 2>/dev/null; then
   exit 46
 fi
 
+# ── 派工資訊、報告與基準（2026-12-25）── 都在呼叫 codex **之前**寫好：程序被強殺時才留得住。只供人核對，任何失敗都不擋派工。
+# 比對用 node（lib/exec-report.js）：主要的派工目錄不是 git、約 30 萬個檔，也有刪除與保留舊時間的複製要認得出來。
+report_js="$(cd "$(dirname "$0")" && pwd)/../lib/exec-report.js"
+# 秒；node 卡在檔案系統呼叫時的保底，平常由它自己的時限先到。
+BASE_ALARM=90
+AFTER_ALARM=180
+QUOTE_ALARM=20
+# ⚠️ stdout 與 stderr 合流：成功時 stderr 是空的，失敗時它就是原因。exec 讓 $(…) 的子 shell 直接變成被 alarm 收掉的那個程序，bash 才不會多印一行 Alarm clock。
+report_node() {  # report_node <秒> <子命令…>
+  # perl 的 exec 失敗只會往下走，不補退出碼就會回 0，被當成成功。PERL_BADLANG=0：locale 設錯時 perl 會往 stderr 印警告，混進內容。
+  exec env PERL_BADLANG=0 perl -e 'alarm shift; exec @ARGV; print STDERR "cannot run $ARGV[0]: $!\n"; exit 127' \
+    "$1" node "$report_js" "${@:2}" 2>&1
+}
+report_file=""
+if [ -n "$outfile" ]; then report_file="${outfile}.report.txt"; fi
+report_ok=0   # 最近一次寫報告成功了沒；不能看訊息是不是空的，逾時就沒有訊息
+write_report() {  # write_report <start|end> <內容>
+  report_ok=0
+  [ -n "$report_file" ] || return 0
+  if _err="$(report_node "$QUOTE_ALARM" report "$1" "$report_file" "$stamp" <<< "$2")"; then report_ok=1; return 0; fi
+  say_err "EXEC_REPORT_UNAVAILABLE: 寫不了 ${report_file} -- ${_err:-逾時或中途被中止}。那裡若有檔案，不代表本次結果；本次摘要在 stdout／stderr。"
+}
+started="$(date +%Y-%m-%dT%H:%M:%S%z)"   # 時區不帶冒號：macOS 的 find -newermt 只收這種寫法
+dispatch_text="started: ${started}
+cwd: ${cwd_abs:-$dir}
+transcript: ${log}
+last message: ${last_run}
+options: quiet=${quiet} ; schema=${schema} ; out=${outfile} ; single agent=${single}
+worker rules: ${rules_state}"
+# 走 stderr：stdout 留給摘要。主線沒等到完成通知時，靠這一行的時間戳查 codex 還在不在（orchestration「失敗 runbook」）。
+say_err "codex-exec: 開始派工 -- transcript: ${log}"
+( printf '===== DISPATCH =====\n%s\n' "$dispatch_text" >> "$log" ) 2>/dev/null || true
+write_report start "狀態：尚未收尾（可能仍在執行，也可能已中斷）
+查 codex 還在不在（單獨跑這一條）：pgrep -fl codex_exec_${stamp}_last.txt
+${dispatch_text}" || true
+# ⚠️ 基準放逐字稿目錄，不放 TMPDIR：預設沙箱寫得到 TMPDIR，worker 改掉基準，就能叫收工後的比對去對它指定的 repo 跑 git（沙箱外）。
+#    正常收尾就刪；中途被殺留下的由 super-mode.sh off／cleanup 依 14 天清掉（TRANSCRIPT_RE 要認得這兩個檔名）。
+base_state="$logdir/codex_exec_${stamp}.base"
+base_err=""
+if [ -z "$cwd_abs" ]; then base_err="-d 不存在或進不去"
+elif ! command -v node >/dev/null 2>&1; then base_err="找不到 node"
+elif ! base_err="$(report_node "$BASE_ALARM" before "$cwd_abs" "$([ -n "${git_dir:-}" ] && echo yes || echo no)" "$base_state" "$log")"; then
+  base_err="${base_err:-逾時或中途被中止}"
+else base_err=""; fi
+if [ -n "$base_err" ]; then ( printf '===== BASELINE =====\n無基準：%s\n' "$base_err" >> "$log" ) 2>/dev/null || true; fi
+( echo "===== CODEX OUTPUT =====" >> "$log" ) 2>/dev/null || true
+
 # 簡報走 stdin(< file)；stderr 導獨立檔再併 log，絕不 2>&1。
 # 注意 bash 3.2：set -u 下空陣列要用 ${arr[@]+"${arr[@]}"} 展開。
 # memories 隔離(2026-07-10)：派工關掉 memories 讀寫 → (a)可重現：worker 只依本簡報行事、不受過往
@@ -162,7 +259,7 @@ set +e
 if [ "$quiet" = "1" ]; then
   codex exec --sandbox workspace-write --disable remote_plugin --skip-git-repo-check \
     -c approvals_reviewer=user -c memories.use_memories=false -c memories.generate_memories=false \
-    ${root_args[@]+"${root_args[@]}"} -C "$dir" \
+    ${solo_args[@]+"${solo_args[@]}"} ${root_args[@]+"${root_args[@]}"} -C "$dir" \
     ${schema_args[@]+"${schema_args[@]}"} --output-last-message "$last_run" \
     < "$brief_tmp" 2> "$err_tmp" | tee -a "$log" > /dev/null
   # ⚠️ quiet 分支原本是 `>> "$log"` 直送：log 開檔/寫入失敗時，失敗會**冒充成 codex 的
@@ -176,7 +273,7 @@ if [ "$quiet" = "1" ]; then
 else
   codex exec --sandbox workspace-write --disable remote_plugin --skip-git-repo-check \
     -c approvals_reviewer=user -c memories.use_memories=false -c memories.generate_memories=false \
-    ${root_args[@]+"${root_args[@]}"} -C "$dir" \
+    ${solo_args[@]+"${solo_args[@]}"} ${root_args[@]+"${root_args[@]}"} -C "$dir" \
     ${schema_args[@]+"${schema_args[@]}"} --output-last-message "$last_run" \
     < "$brief_tmp" 2> "$err_tmp" | tee -a "$log"
   # ⚠️ 同一語句整包複製 PIPESTATUS —— 賦值本身會重設它（見 codex-consult.sh 同段註解）。
@@ -209,6 +306,16 @@ fi
 #    （2026-08-19 Codex 第七輪抓到。）
 rm -f "$brief_tmp" "$err_tmp" || true
 
+# 收工後與基準比對。已經拿到 code、也寫完 STDERR 段；這裡的任何失敗都只影響摘要文字，不碰退出碼與 transcript_error。
+# 要排在交付 -o 之前，免得 -o 被列成變動。只對 -o 成立：-d 若包含 super-mode-logs 或暫存目錄，本腳本的逐字稿與暫存檔仍會列出。
+changes="檔案變動：無基準（${base_err}），請自行核對。"
+if [ -z "$base_err" ]; then
+  if changes="$(report_node "$AFTER_ALARM" after "$base_state" "$log")"; then
+    changes="${changes}"$'\n'"（只看派工前後的差異，分不出是誰改的：同步軟體、別的程序同時在改也會列進來。）"
+  else changes="檔案變動：收工後比對失敗（${changes:-逾時或中途被中止}），請自行核對。"; fi
+fi
+rm -f "$base_state" "${base_state}.head" || true
+
 # 本次最終回覆：有內容才算數；有 -o 而且派工成功才交付過去。失敗也交付的話，會蓋掉同一路徑上次成功的結果。
 # ⚠️ 這一段在擷取 code 之後、裁決之前：一律用 `if` 包，不得有可以中止的裸指令（理由見上方 rm 的註解）。
 last_ok=0
@@ -227,24 +334,59 @@ if [ "$last_ok" -ne 1 ]; then last_note="（本次沒有產生）"; fi
 stale_note=""
 if [ -n "$outfile" ]; then stale_note=" -o 目標 ${outfile} 沒有更新；裡面若有內容，是先前留下的。"; fi
 
-if [ "$code" -eq 0 ]; then
-  # codex 成功但逐字稿寫壞 → 不得回報成功：派工的逐字稿是後續驗收的唯一依據。
-  if [ -n "$transcript_error" ]; then
-    echo "EXEC_TRANSCRIPT_FAILED: codex 成功 (exit 0)，但逐字稿寫入失敗 -- $transcript_error transcript(可能不完整): $log ; last message: ${last_note}${stale_note}" >&2
-    exit 46
-  fi
-  # codex 成功但沒有本次的最終回覆 → 不得回報成功：它是主線收工審查的第一份輸入（SKILL 核心規則第 6 條），缺件等於少了驗收材料。
-  if [ "$last_ok" -ne 1 ]; then
-    echo "EXEC_LAST_MESSAGE_MISSING: codex 成功 (exit 0)，但沒有產生本次的最終回覆（${last_run} 不存在或只有空白）。worker 可能已經改檔：先核對 git status／git diff 與逐字稿，不要直接重派。${stale_note} transcript: ${log}" >&2
-    exit 46
-  fi
-  if [ -n "$deliver_err" ]; then
-    echo "EXEC_OUTFILE_FAILED: codex 成功 (exit 0)，本次最終回覆在 ${last_run}，但寫不進 -o 目標 ${outfile} -- ${deliver_err} 。${outfile} 若有內容，是先前留下的。transcript: ${log}" >&2
-    exit 46
-  fi
-  echo "exec OK -- transcript: $log ; last message: ${out}${root_note}"
-else
+# 重派條件印在這裡：派工的對話多半沒載入 skill，寫在 orchestration 裡讀不到。計次由主線自己記，本腳本不做計數器。
+redo_failed="重派前：先核對 worker 改了哪些檔，寫出這次為什麼失敗、下次改了什麼；原因沒變就不重派（容量不足、登入失效這類暫時性失敗可原樣重試一次）。同一個步驟的啟動或程序失敗累計三次就停下回報使用者。"
+redo_ok="重派：驗收沒過才重派，先寫出沒過的原因與下次改了什麼；未通過的驗收條件沒有比先前最少的那次更少，就停下回報使用者。"
+# 派工失敗的收場：訊息、檔案變動與重派條件印在 stderr，同一份寫進報告。
+fail_out() {  # fail_out <退出碼> <訊息>
+  _body="$2
+${changes}
+worker 規則：${rules_state}
+${redo_failed}"
+  # 報告先寫：stderr 就算壞了（呼叫端提早關管線），報告仍然完整。
+  write_report end "狀態：已收尾（本腳本退出碼 ${1}）
+${dispatch_text}
+${_body}" || true
+  say_err "$_body"
+  exit "$1"
+}
+
+if [ "$code" -ne 0 ]; then
   # 非零：原樣傳回退出碼，並附上本次有沒有最終回覆，以及 codex 自己的錯誤行。
-  echo "codex-exec: codex exited [$code]. transcript: $log$(transcript_note) ; last message: ${last_note}${stale_note}$(codex_error_note "$stderr_text")" >&2
+  fail_out "$code" "codex-exec: codex exited [$code]. transcript: $log$(transcript_note) ; last message: ${last_note}${stale_note}$(codex_error_note "$stderr_text")"
 fi
-exit "$code"
+# codex 成功但逐字稿寫壞 → 不得回報成功：派工的逐字稿是後續驗收的唯一依據。
+if [ -n "$transcript_error" ]; then
+  fail_out 46 "EXEC_TRANSCRIPT_FAILED: codex 成功 (exit 0)，但逐字稿寫入失敗 -- $transcript_error transcript(可能不完整): $log ; last message: ${last_note}${stale_note}"
+fi
+# codex 成功但沒有本次的最終回覆 → 不得回報成功：它是主線收工審查的第一份輸入（SKILL 核心規則第 6 條），缺件等於少了驗收材料。
+if [ "$last_ok" -ne 1 ]; then
+  fail_out 46 "EXEC_LAST_MESSAGE_MISSING: codex 成功 (exit 0)，但沒有產生本次的最終回覆（${last_run} 不存在或只有空白）。worker 可能已經改檔：先核對檔案變動與逐字稿，不要直接重派。${stale_note} transcript: ${log}"
+fi
+if [ -n "$deliver_err" ]; then
+  fail_out 46 "EXEC_OUTFILE_FAILED: codex 成功 (exit 0)，本次最終回覆在 ${last_run}，但寫不進 -o 目標 ${outfile} -- ${deliver_err} 。${outfile} 若有內容，是先前留下的。transcript: ${log}"
+fi
+
+# 成功。分段講：程序跑完了、worker 自己怎麼說、檔案實際變了什麼、還沒驗什麼。不判讀 worker 的話。
+head_text="exec OK -- transcript: $log ; last message: ${out}${root_note}
+程序：codex 已結束，退出碼 0。這只代表程序跑完，不代表任務完成。"
+foot_text="${changes}
+worker 規則：${rules_state}
+還沒驗：驗收條件、測試結果，以及 worker 的說法是否屬實。本腳本都沒有檢查。
+${redo_ok}"
+if [ -n "$schema" ]; then said="worker 自述：最終回覆是 JSON（-s），請讀 last message 檔。"
+elif [ "$quiet" != "1" ]; then said="worker 自述：見上方輸出，未經核對。"
+elif said="$(report_node "$QUOTE_ALARM" quote "$last_run")"; then
+  said="worker 自述（原文，未經核對；開頭寫已完成，後面仍可能有缺項）：
+${said}"
+else said="worker 自述：讀不出來，請直接讀 last message 檔。"; fi
+write_report end "狀態：已收尾（本腳本退出碼 0）
+${dispatch_text}
+${head_text}
+worker 自述：見 last message 檔，未經核對。
+${foot_text}" || true
+if [ "$report_ok" -eq 1 ]; then foot_text="${foot_text}
+report: ${report_file}"; fi
+# 子 shell 的理由同 say_err：派工已經成功，摘要沒人讀不該讓退出碼變成 141。
+( printf '%s\n' "$head_text" "$said" "$foot_text" ) || true
+exit 0

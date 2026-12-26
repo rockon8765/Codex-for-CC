@@ -48,9 +48,17 @@
 **Windows 與 macOS**
 
 - **實際派工的 `codex-exec` 只有 macOS 固定帶 `--disable remote_plugin`**（Windows 沒有；`codex-check` 兩邊都只印提示、不帶旗標）。這個旗標只關**遠端外掛目錄**（上游 openai/codex #28443），關不掉已裝外掛與帳號 connector，不算硬化；在註冊面真正有效的是 `--disable apps --disable plugins`（[驗收紀錄](docs/ACCEPTANCE-capability-boundary-2026-09-14.md)），但要不要採用仍未決。要改請兩平台一起改。
-- **`super-mode off` 與 `cleanup`（Windows：`-Off` 與 `-Cleanup`）的逐字稿清理**：兩者範圍相同——只刪 `~/.claude/super-mode-logs/` **頂層**、檔名符合 consult／exec 逐字稿格式（`codex_consult_<時間戳>.txt`／`codex_exec_<時間戳>.txt`／`codex_exec_<時間戳>_last.txt`）、且超過 14 天的檔；不進子目錄、不碰其他檔名。差別在其餘行為：`off` 會清旗標與憑證，刪除或列舉失敗在 stderr 印 `OFF_CLEANUP_ERROR`，但 off 照常完成；有符合條件的檔時，`off` 在 `super mode: OFF` 之後多印一行 `transcript cleanup (off): deleted=<n> failed=<n>`（不含位元組數），沒有可清的檔時不印；`cleanup` 不碰旗標與憑證，失敗印 `CLEANUP_ERROR` 並 exit 1，加 `--dry-run`（Windows：`-DryRun`）只報符合條件的檔數與位元組數。「超過 14 天」的門檻兩平台約差一天：macOS 的 `find -mtime +14` 對天數捨去取整，實際滿 15×24 小時才刪；Windows 比的是最後修改時間早於本地時間往前 14 個日曆天，一般是 14×24 小時，期間跨過日光節約時間切換時會多或少一小時。下面第三項差異會影響 `cleanup` 的退出碼：列舉後才消失的檔，Windows 算成刪除失敗（exit 1），macOS 不算（exit 0）。兩平台之間仍有五個沿用舊行為的差異，都不會刪到白名單以外的檔：logdir 本身是 symlink／junction（Windows 會清到目標目錄的頂層）、隱藏檔、列舉後才消失的檔、頂層的 file symlink、列舉錯誤的輸出格式，見 backlog [`OFF-CLEANUP-RECURSIVE`](docs/backlog.md#OFF-CLEANUP-RECURSIVE)。
+- **`super-mode off` 與 `cleanup`（Windows：`-Off` 與 `-Cleanup`）的逐字稿清理**：兩者範圍相同——只刪 `~/.claude/super-mode-logs/` **頂層**、檔名符合 consult／exec 逐字稿格式（`codex_consult_<時間戳>.txt`／`codex_exec_<時間戳>.txt`／`codex_exec_<時間戳>_last.txt`；macOS 另有派工前基準 `codex_exec_<時間戳>.base`／`.base.head`，腳本中途被殺時才會留下）、且超過 14 天的檔；不進子目錄、不碰其他檔名。差別在其餘行為：`off` 會清旗標與憑證，刪除或列舉失敗在 stderr 印 `OFF_CLEANUP_ERROR`，但 off 照常完成；有符合條件的檔時，`off` 在 `super mode: OFF` 之後多印一行 `transcript cleanup (off): deleted=<n> failed=<n>`（不含位元組數），沒有可清的檔時不印；`cleanup` 不碰旗標與憑證，失敗印 `CLEANUP_ERROR` 並 exit 1，加 `--dry-run`（Windows：`-DryRun`）只報符合條件的檔數與位元組數。「超過 14 天」的門檻兩平台約差一天：macOS 的 `find -mtime +14` 對天數捨去取整，實際滿 15×24 小時才刪；Windows 比的是最後修改時間早於本地時間往前 14 個日曆天，一般是 14×24 小時，期間跨過日光節約時間切換時會多或少一小時。下面第三項差異會影響 `cleanup` 的退出碼：列舉後才消失的檔，Windows 算成刪除失敗（exit 1），macOS 不算（exit 0）。兩平台之間仍有五個沿用舊行為的差異，都不會刪到白名單以外的檔：logdir 本身是 symlink／junction（Windows 會清到目標目錄的頂層）、隱藏檔、列舉後才消失的檔、頂層的 file symlink、列舉錯誤的輸出格式，見 backlog [`OFF-CLEANUP-RECURSIVE`](docs/backlog.md#OFF-CLEANUP-RECURSIVE)。
 - **`codex-check --update-baseline` 遇到 hooks 無法判定時**（2026-12-24 起）：只有這一段有問題、而且已有 baseline 時，macOS 照常更新其他段，hooks 沿用舊值並在 baseline 寫入 `hooks_unconfirmed=<該值最後接受的時間>`；Windows 維持整份拒絕（`UPDATE_BASELINE=REFUSED`）。Windows 讀得懂帶這一行的 baseline（不認得的欄位會略過，讀碼）。
-- **派工（`codex-exec`）的三項功能目前只有 Windows**（2026-12-25 起，macOS 還沒同步）：派工前後的檔案基準與分段摘要（程序結束／worker 自述／還沒驗什麼）、自動附上 `references/worker-rules.md`、以及 `-SingleAgent`（單人執行，傳 `--no-subagents`）。macOS 的派工範本仍寫「不得再派子代理」，Windows 已改為可以分工、同一個檔案只由一個代理寫。
+- **派工（`codex-exec`）的狀態、比對與摘要**：worker 規則自動附加、單人選項（`--single-agent`／`-SingleAgent`）、派工前基準、分段摘要、失敗 runbook 與重派上限，兩平台都有（Windows 2026-12-25、macOS 2026-12-26 起）。剩下的差異：
+  - **非 git 目錄的比對**：macOS 比大小、mtime、ctime，不算雜湊，上限 100 萬個項目、走訪 60 秒（30 萬檔實測，本機目錄每次 2 到 8 秒、雲端同步目錄 12 到 13 秒）；只碰過時間的檔也會列成修改，只有 ctime 變的另外計數。Windows 對小檔另算雜湊，上限 20,000 個檔、列檔 20 秒。清單的保存也不同：Windows 寫進逐字稿的 `BASELINE` 段；macOS 只留在逐字稿目錄的 `.base` 檔，正常收尾就刪，腳本中途被殺時可以拿來補做比對。
+  - **git 目錄裡派工前就有未提交變更的檔**：macOS 只比大小與時間，Windows 另比雜湊。
+  - **`-d`／`-Dir` 是家目錄或它的上層**：macOS 不做基準（印「無基準」），git 頂層是家目錄時也改用檔案清單、只看 `-d` 底下；Windows 只擋磁碟根。
+  - **派工前後的 `git status`**：它在沙箱外執行，而 git 設定可能是 worker 寫的。macOS 會停用 filter、不自動抓缺少的物件、不進 submodule，工作目錄的 git 目錄在派工期間換掉就不跑；Windows 沒有這幾道防護。代價是 Git LFS 這類檔只要大小或時間變過，macOS 就可能列成修改。
+  - **報告檔**：macOS 帶 `-o` 時另寫 `<-o>.report.txt`，開始就寫「尚未收尾」，收尾換成摘要；Windows 的摘要只在 stdout／stderr。
+  - **重派條件**：macOS 的腳本每次收工都印；Windows 只寫在 `orchestration.md`。
+  - **worker 規則**：macOS 版多一條沙箱限制（見「已知的坑」）。
+  - **gate 白名單**：macOS 免憑證放行 `pgrep`、`ps`、`shasum`，供停工查詢與算雜湊；Windows 的停工查詢用 `Get-CimInstance`，本來就放行，沒有跟著加。
 - 其餘功能兩平台一致；差在**驗證覆蓋**（見上表）與平台語義（見下方「已知的坑」）。
 
 **Linux（凍結快照 `80c60a8`）與上面的差異**
@@ -164,6 +172,8 @@ hook 在 `super-mode on` 之前不作用，安裝它不會影響一般 session�
 - 沒有 BOM 問題 — 那些步驟已刻意移除。簡報以一般 stdin 重導向（`< file`）送給 Codex；stderr 收到獨立檔再併進 log（絕不用 `2>&1`，那會把 Codex 的雜訊回灌進 Claude 的 context）。
 - `set -e` + pipeline 會吞掉 Codex 的 exit code — 腳本用固定的 `set +e … ${PIPESTATUS[0]} … set -e` 寫法（見 [`docs/history/FIX-PLAN-macos-2026-07-03.md`](docs/history/FIX-PLAN-macos-2026-07-03.md) §0.5）。
 - `stat` 是 BSD 語法（`-f %m`）；凍結的 `linux/` 用 GNU 語法（`-c %Y`），別把版本拿錯邊。
+- **worker 的預設沙箱（`workspace-write`）擋掉幾種常見步驟**：綁定本機連接埠（含 127.0.0.1）、查程序（`ps`、`pgrep`）、寫 `-d` 以外的位置（系統暫存目錄可寫），2026-12-26 以 `codex sandbox`（0.180.0）實測都失敗；瀏覽器與其他圖形程式也可能起不來（依過去的派工紀錄，這次沒重測）。這些步驟由主線先做或事後補驗，不要寫成 worker 的驗收條件；`worker-rules.md` 已要求 worker 遇到時回報未驗項目，不要反覆重試。
+- `find -newermt` 不收帶冒號的時區（`+08:00`），也只比到秒；`codex-exec.sh` 的 `started` 因此寫成 `+0800`。
 
 **兩平台共通**
 - **非 git 專案以子目錄派工，Codex 會漏載專案根的 AGENTS.md**：Codex 預設只認 `.git` 當 project root，找不到時只載入 cwd 的 AGENTS.md，外表看不出差別。在專案根放空檔 `.codex-project-root`，`codex-exec`／`codex-consult`（macOS 的 `-d`、Windows 的 `-Dir`）往上找到它就單次加 `-c project_root_markers=[".git",".codex-project-root"]`；`-C` 不變、不改 `~/.codex/config.toml`，成功摘要印出 cwd、預期的指示根與是否帶覆寫。限制：較近的巢狀 `.git`（例如 worktree，`.git` 是檔案或 gitdir 已失效也一樣）仍會先被當成根；Windows 的 `-Dir` 拒收含 `%`、`!`、`^` 的路徑（`Assert-CmdSafePath`）；含 `&` 的路徑可以用，但超級模式啟用時要在該目錄裡寫 `-Dir $PWD.ProviderPath`，否則 gate 把 `&` 當指令串接。摘要只是預期值，要確認真的載入得看非 ephemeral 執行的 rollout（consult 是 `--ephemeral`、不留 rollout）。測試與實測紀錄見 `project-root-marker.tests.{sh,ps1}` 與 commit `d6617b4`、`c07db4b`、`1e06b1e`。

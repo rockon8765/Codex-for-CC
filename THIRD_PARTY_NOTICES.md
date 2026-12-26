@@ -5,7 +5,7 @@ Codex-for-CC 本身依 Apache License 2.0 授權（見 [`LICENSE`](LICENSE)）�
 - 第 1、2 節：改寫或引用自上游的檔案，以及修改說明。這些部分與本專案同為 Apache-2.0，上游版權仍歸原權利人。Apache-2.0 §4(b) 要求被修改的檔案帶有修改告示；本檔是集中說明，各檔的告示分成下列三種：
   - **檔內加告示**：`windows/`、`macos/` 兩個平台的 `orchestration.md`、`SKILL.md`、`CLAUDE-global-rule.md`（`orchestration.md` 與 `SKILL.md` 的檔內告示各一行，逐欄出處在本檔第 1.2 節）；`docs/plugin-learnings-plan-2026-07.md`、`docs/plugin-reeval-2026-08.md`、`docs/codex-check-hardening-plan-2026-07.md`、`docs/handoff-capability-baseline-port.md`、`docs/AUDIT-upstream-drift-2026-09-14.md`、`docs/AUDIT-upstream-drift-2026-10-17.md`。另外 `docs/AI-INSTALL.md` 步驟 5 也加一行告示，說明 append 進 `~/.claude/CLAUDE.md` 的內容含有改寫自上游的句子。
   - **同目錄告示檔**：`windows/`、`macos/` 的 `review-output.schema.json` 本身不改，告示放在同目錄的 `review-output.schema.NOTICE.md`。
-  - **只列在本檔**：`windows/` 的 `tests/codex-check.tests.ps1` 與 `scripts/codex-check.ps1`、`macos/` 的 `tests/codex-check-stubs/codex` 與 `scripts/codex-check.sh`、`docs/backlog.md`、`windows/` 的 `references/worker-rules.md`，以及 `linux/` 的凍結副本（不能修改）。
+  - **只列在本檔**：`windows/` 的 `tests/codex-check.tests.ps1` 與 `scripts/codex-check.ps1`、`macos/` 的 `tests/codex-check-stubs/codex` 與 `scripts/codex-check.sh`、`docs/backlog.md`、`windows/`、`macos/` 的 `references/worker-rules.md`，以及 `linux/` 的凍結副本（不能修改）。
 - 第 3 節：依 MIT 授權的部分，附上原本的版權聲明與許可聲明。這部分依 MIT，不是 Apache-2.0。
 - 第 4 節：自願致謝（只借概念，不附授權全文）。
 - 第 5 節：沒有開放授權的引文，以及權利歸屬未查證的內容，不在本專案的授權範圍內。
@@ -30,7 +30,7 @@ Codex-for-CC 本身依 Apache License 2.0 授權（見 [`LICENSE`](LICENSE)）�
 |---|---|---|---|
 | `{windows,macos,linux}/skills/超級模式/references/orchestration.md` | §2「AGENTS.md 生成」範本的 `## 限制` | `skills/gpt-5-4-prompting/references/prompt-blocks.md`（`missing_context_gating`、`action_safety`） | 中譯、改寫；多數條文只借概念 |
 | 同上 | §3「任務簡報格式（派工）」範本：缺少脈絡、動作安全、工具持續性、完成判準、輸出合約、選配表、brief lint | `skills/gpt-5-4-prompting/` 的 `SKILL.md`、`references/prompt-blocks.md`、`references/codex-prompt-antipatterns.md` | 中譯、濃縮、改寫；「授權內裁量」「完成判準」等條文的方向與上游相反（收緊） |
-| `windows/skills/超級模式/references/worker-rules.md`（2026-12-25 新增） | 「動作安全」最後一句（只做這次任務需要的改動） | `skills/gpt-5-4-prompting/references/prompt-blocks.md`（`action_safety`） | 只借概念，重新撰寫；其餘條文是本 repo 規則，由 `orchestration.md` §3 範本原本的「角色契約」一格移來並改寫 |
+| `{windows,macos}/skills/超級模式/references/worker-rules.md`（2026-12-25／12-26 新增） | 「動作安全」最後一句（只做這次任務需要的改動） | `skills/gpt-5-4-prompting/references/prompt-blocks.md`（`action_safety`） | 只借概念，重新撰寫；其餘條文是本 repo 規則，由 `orchestration.md` §3 範本原本的「角色契約」一格移來並改寫 |
 | `{windows,macos,linux}/skills/超級模式/references/orchestration.md` | §3.5「advice-gate 諮詢簡報範本」的反方規則，以及首行 `ALLOW:`／`BLOCK:` 規則 | `prompts/adversarial-review.md`（`attack_surface`、`finding_bar`、`calibration_rules`、`grounding_rules`）、`prompts/stop-review-gate.md`（`grounding_rules`、`compact_output_contract`） | 逐句中譯並濃縮；首行格式之外的語義由本專案自訂 |
 | 同上 | §5「Ultracode 疊用分工」中「審查產出 findings 後先呈報使用者選擇要修哪些」一句 | `skills/codex-result-handling/SKILL.md` | 單句中譯、改寫 |
 | `{windows,macos}/skills/超級模式/SKILL.md` | 「核心規則」第 6 條的句尾「未經使用者同意，Claude 不接手實作」（2026-12-14 前在 §3「指揮 Codex CLI」最後一條的句尾） | `skills/codex-result-handling/SKILL.md`（對 `codex:codex-rescue` 的規則） | 中譯、改寫並一般化 |
@@ -74,7 +74,9 @@ Codex-for-CC 本身依 Apache License 2.0 授權（見 [`LICENSE`](LICENSE)）�
 
 **2026-12-15 增補**（新寫的說明，不是照錄）：§3 範本「完成判準」新增的那一句（要求回 `BLOCKED` 時只擋受影響的 AC、其餘照常完成、不得自行更換交付成果），以及 §2 `## 限制` 開頭的適用條件句，都是本 repo 的文字。前一句的概念參考 OpenAI API 指南談 gpt-6.3-astra 的一節（卡住時在範圍內完成其餘工作、改交不同成果前先問），依 [`docs/AUDIT-upstream-drift-2026-12-14.md`](docs/AUDIT-upstream-drift-2026-12-14.md) §3.3 與 §8 第 7 點的摘述寫成，只借概念，沒有引用原文。
 
-**2026-12-25 增補**（新寫的說明，不是照錄）：Windows 版 §3 範本刪去「動作安全」一格，「角色契約」一格改成「分工與授權」，固定條文改寫後移到 `references/worker-rules.md`，由 `codex-exec.ps1` 自動附上；子代理由禁止改為可以分工、同一個檔案只由一個代理寫。macOS 版未變。上面照錄的舊註保留原樣。
+**2026-12-25 增補**（新寫的說明，不是照錄）：Windows 版 §3 範本刪去「動作安全」一格，「角色契約」一格改成「分工與授權」，固定條文改寫後移到 `references/worker-rules.md`，由 `codex-exec.ps1` 自動附上；子代理由禁止改為可以分工、同一個檔案只由一個代理寫。上面照錄的舊註保留原樣。
+
+**2026-12-26 增補**（新寫的說明，不是照錄）：macOS 版 §3 範本與 `references/worker-rules.md` 做了同樣的改寫，由 `codex-exec.sh` 自動附上；多出的「沙箱限制（macOS）」一條與「寫 brief 時自己 lint」的第 5 條是本 repo 的文字，不是改寫自上游。兩平台 §2 `## 限制` 的寫入範圍那一條也改寫過（簡報沒列路徑時，只動完成任務必須改的檔）。
 
 #### `orchestration.md` §3.5「advice-gate 諮詢簡報範本」（反方規則與首行裁決那一行）
 
