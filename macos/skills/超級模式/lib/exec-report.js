@@ -297,9 +297,11 @@ function gitAfter(head, limits) {
     if (s.head) d.hints.push(`HEAD 變了，commit 裡的變動不算在上面的數字：${head.head ? `用 git diff --stat ${head.head} ${s.head} 看` : '派工前還沒有 commit，用 git log --stat 看'}。`);
   }
   const movedFrom = new Set(head.files.map(([, p]) => p.from)); // 派工前就已更名：舊檔名本來就不在了
+  const movedAway = new Set(); // 這次派工才更名的來源；派工前就有的更名不算，也不算更名後又刪掉的，那個檔真的沒了
   for (const [k, f] of s.files) {
     const p = before.get(k);
     before.delete(k);
+    if (f.from && f.code.includes('R') && f.state !== 'gone' && !(p && p.from === f.from)) movedAway.add(f.from);
     if (!p && f.state === 'gone' && movedFrom.has(k)) continue;
     // 派工前列過的看檔案在不在就好，狀態碼不一定有 D（合併衝突中的 UU 被刪掉仍是 UU）。
     if (f.state === 'gone' && (p ? p.state !== 'gone' : f.code.includes('D'))) { d.del.push(k); continue; }
@@ -313,11 +315,10 @@ function gitAfter(head, limits) {
     else if (/[?A]/.test(f.code)) d.add.push(k);
     else d.mod.push(k);
   }
-  // 上面已列成更名的來源，或派工前更名過、這次又改名的中間檔名：不另外算成刪除。更名後又刪掉的不算，那個檔真的沒了。
-  const movedAway = new Set([...s.files.values()].filter((f) => f.from && f.code.includes('R') && f.state !== 'gone').map((f) => f.from));
   for (const [k, p] of before) { // 派工前列在 status、現在沒有了
     const now = look(path.join(head.root, k));
-    if (now.state === 'gone' && (movedAway.has(k) || (p.from && movedAway.has(p.from)))) continue;
+    // 上面已列成更名的來源，或派工前更名過、這次又改名的中間檔名：不另外算成刪除。派工前未追蹤的檔只是和來源同名，照樣算。
+    if (now.state === 'gone' && ((p.code !== '??' && movedAway.has(k)) || (p.from && movedAway.has(p.from)))) continue;
     const wrote = now.st && (!p.st || changed(p.st, now.st) === 'mod') ? '；派工期間被寫過' : '';
     if (now.state === 'gone' && p.state !== 'gone') d.del.push(k);
     else if (now.state === 'unreadable') d.other.push(['結果不明（收工後讀不到）', k]);
