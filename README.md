@@ -124,7 +124,7 @@ UltraCode 換「品質」（多花 Claude）、超級模式換「省 Claude 額�
 2. **Spec-first** — 沒有講好的 spec/plan md 就不動手實作。
 3. **動手前先諮詢** — 把簡報寫進 scratchpad，跑 `codex-consult.sh`；成功後會寫入 `~/.claude/.super-mode-consult-ok`，解鎖被 gate 攔的動作 20 分鐘。
 4. **派工** — 寫一份自足的任務簡報，在背景跑 `codex-exec.sh -q`；由 Codex 寫程式。
-5. **審查** — Claude 審 `_last.txt`、`git status`（含未追蹤與已 staged 的檔）與完整變更；不合格就退回重派。
+5. **審查** — Claude 審 `_last.txt`、`git status`（含未追蹤與已 staged 的檔）與完整變更；不合格就退回重派。git 要從派工前記下的根目錄帶固定旗標跑，見 `orchestration.md` §3「審查時怎麼跑 git」。
 6. **里程碑回寫** — 勾掉 spec md 的項目，然後 commit（commit 會把憑證降到剩 3 分鐘，逼下一個里程碑重新諮詢）。
 7. **關閉** — `super-mode.sh off`：清掉旗標與憑證，並清理舊逐字稿（範圍見「[功能差距](#功能差距各平台實作狀態)」）。⚠️ **跑 off 前先把要留的逐字稿／驗收證據移出 `super-mode-logs/` 頂層。** 沒有東西會自動清理：日常「討論夥伴」諮詢從不開關超級模式，`~/.claude/super-mode-logs/` 會一直累積，要另外跑 `super-mode.sh cleanup`（Windows：`super-mode.ps1 -Cleanup`）——範圍與 `off` 相同、不碰旗標與憑證，加 `--dry-run`（Windows：`-DryRun`）只預覽。不要為了清檔去跑 `off`，它會清掉全機共用的旗標與憑證。
 

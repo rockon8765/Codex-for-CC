@@ -406,6 +406,69 @@ GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.excludesFile GIT_CONFIG_VALUE_0="$root/
 line  "S16 使用者環境的 GIT_CONFIG_* 不被蓋掉"     "$OUT" "  新增  bar.txt"
 hasnt "S17 它設的忽略清單仍有效"                "$OUT" "foo.txt"
 
+# filter 名稱不是合法的 UTF-8：蓋不到原本的設定，所以整個不跑 git status，不能當成已經停用。
+newrepo badname; echo s > "$B/s.txt"; g add -A; g commit -m s
+WORKER='printf "[filter \"e\377l\"]\n\tclean = \"touch \\\\\"%s/pwned\\\\\"; cat\"\n" "$XR_ROOT" >> .git/config; printf "* filter=e\377l\n" > .gitattributes; echo S > s.txt; touch -t 202001010000 s.txt'
+run "$B" -q
+chk   "S18 filter 名稱讀不出來 ⇒ 不執行"         "$RC $(pwned)" "0 safe"
+has   "S19 說明比對失敗的原因"                  "$OUT" "收工後比對失敗（git 設定裡有讀不出名稱的 filter"
+WORKER=""; run "$B" -q
+chk   "S20 下次派工前記基準時也不執行"            "$RC $(pwned)" "0 safe"
+has   "S21 改用檔案清單"                      "$OUT" "檔案變動（git 用不了，檔案清單派工前後比對）"
+git -C "$B" status > /dev/null 2>&1; chk "S22 對照：直接跑 git status 會執行" "$(pwned)" "PWNED"
+newrepo emptyname; echo s > "$B/s.txt"; g add -A; g commit -m s
+WORKER='printf "[filter \"\"]\n\tclean = \"touch \\\\\"%s/pwned\\\\\"; cat\"\n" "$XR_ROOT" >> .git/config; echo "* filter=" > .gitattributes; echo S > s.txt; touch -t 202001010000 s.txt'
+run "$B" -q
+chk   "S23 名稱是空字串的 filter ⇒ 不執行"       "$RC $(pwned)" "0 safe"
+git -C "$B" status > /dev/null 2>&1; chk "S24 對照：直接跑 git status 會執行" "$(pwned)" "PWNED"
+
+echo "§R 文件裡的審查指令（orchestration「審查時怎麼跑 git」）不得執行 worker 埋的指令"
+# 指令直接從文件抽出來跑：文件改了寫法，這裡測的就是新的寫法。每個情境先跑不帶旗標的 git status，證明陷阱是活的。
+doc="$here/../references/orchestration.md"
+review_cmds() { sed -n 's/^ *git -C <根> \(.*\)$/\1/p' "$doc"; }
+first_cmd() { sed -n 's/^ *git -C <-d 的目錄> \(.*\)$/\1/p' "$doc"; }
+chk   "R0 文件裡剛好有 status 與 diff 兩條"       "$(review_cmds | sed 's/.*=false \([a-z]*\) .*/\1/' | tr '\n' ' ')" "status diff "
+printf '#!/bin/bash\ntouch "%s/pwned"\n' "$root" > "$root/trap.sh"; chmod +x "$root/trap.sh"
+arm() { # arm <dir>：在 dir 所在的 repo 埋 filter、fsmonitor、hook、textconv；s.txt 是引爆用的檔
+  ( cd "$1" || exit 2
+    git config filter.evil.clean "touch \"$root/pwned\"; cat"; git config core.fsmonitor "$root/trap.sh"; git config diff.evil.textconv "$root/trap.sh"
+    h="$(git rev-parse --git-path hooks)"; mkdir -p "$h"; cp "$root/trap.sh" "$h/post-index-change"
+    echo "* filter=evil diff=evil" > .gitattributes; echo S > s.txt )
+}
+n=0
+relight() { n=$((n+1)); touch -t "2020010100$(printf %02d "$n")" "$1"; }   # git status 會更新 index，每次都要換一個新的時間才會再去讀內容
+review() { # review <案名> <根> <引爆用的檔> <對照組在哪個目錄跑>
+  relight "$3"; ( cd "$4" && git status > /dev/null 2>&1 ); chk "$1 對照：直接跑 git status 會執行" "$(pwned)" "PWNED"
+  local c
+  while IFS= read -r c; do
+    relight "$3"; ( cd / && git -C "$2" $c > /dev/null 2>&1 ); chk "$1 文件的指令不執行：$c" "$? $(pwned)" "0 safe"
+  done < <(review_cmds; review_cmds | sed -n 's/$/ --cached/; / diff /p')
+}
+newrepo rsub; g -c protocol.file.allow=always submodule add "$root/subsrc" sub; g commit -m addsub
+( cd "$B/sub"; rm -rf .git; git init -q; git add s.txt; git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm x ); arm "$B/sub"
+review "R1 submodule 的 .git 被換掉" "$B" "$B/sub/s.txt" "$B"
+newrepo rin; mkdir "$B/in"; echo s > "$B/in/s.txt"; g add -A; g commit -m in
+git -C "$B/in" init -q; git -C "$B/in" add s.txt; arm "$B/in"
+review "R2 -d 子目錄被 git init" "$B" "$B/in/s.txt" "$B/in"
+newrepo rnew; mkdir "$B/new"; git -C "$B/new" init -q; echo s > "$B/new/s.txt"; git -C "$B/new" add s.txt; arm "$B/new"
+review "R3 未追蹤的巢狀 repo" "$B" "$B/new/s.txt" "$B/new"
+newrepo rflat; mkdir "$B/in"; echo s > "$B/in/s.txt"; g add -A; g commit -m in
+BEFORE="$(git -C "$B/in" $(first_cmd))"
+git -C "$B/in" init -q; git -C "$B/in" add s.txt; arm "$B/in"; mv "$B/in/.git/"* "$B/in/"; rmdir "$B/in/.git"
+git config -f "$B/in/config" core.bare false; git config -f "$B/in/config" core.worktree "$B/in"
+review "R4 沒有 .git，直接攤開 repo" "$B" "$B/in/s.txt" "$B/in"
+git config -f "$B/in/config" core.worktree "$B"; relight "$B/in/s.txt"
+AFTER="$(git -C "$B/in" $(first_cmd))"
+chk   "R5 第 1 步的指令不執行 worker 的設定"        "$(pwned)" "safe"
+chk   "R6 根目錄可以被指回原處"                   "$(head -1 <<< "$AFTER")" "$(head -1 <<< "$BEFORE")"
+chk   "R7 git 目錄仍看得出換了"                  "$(sed -n 2p <<< "$BEFORE") $(sed -n 2p <<< "$AFTER")" "$B/.git $B/in"
+newrepo rhook; g config core.hooksPath .husky; mkdir "$B/.husky"; cp "$root/trap.sh" "$B/.husky/post-index-change"; echo s > "$B/s.txt"; g add s.txt
+review "R8 根目錄的 hooksPath 指到工作樹裡" "$B" "$B/s.txt" "$B"
+newrepo rsee; echo changed > "$B/a.txt"; mkdir "$B/d"; echo n > "$B/d/new.txt"
+SEEN="$(review_cmds | while IFS= read -r c; do git -C "$B" $c; done)"
+has   "R9 看得到改過的檔"                       "$SEEN" "+changed"
+has   "R10 未追蹤的檔逐檔列出"                  "$SEEN" "d/new.txt"
+
 echo "§C 上限與無基準"
 SMALL="$(sut_copy small)"
 sed -i.bak 's/maxItems: 1000000/maxItems: 14/' "$root/small/lib/exec-report.js"
@@ -659,7 +722,7 @@ line  "F17 用留下的基準補做比對：新增"            "$RECOVER" "  新
 line  "F18 也看得到刪除"                      "$RECOVER" "  刪除  during.txt"
 pgrep -f "$LEAF" | while read -r pid; do kill "$pid" 2>/dev/null; done   # 都是本測試啟動的 stub（檔名含本次隨機碼）
 
-EXPECTED_CHECKS=258   # 只證明「沒少跑案」，不證明案子有牙齒
+EXPECTED_CHECKS=291   # 只證明「沒少跑案」，不證明案子有牙齒
 total=$((pass+fail))
 if [ "$total" -ne "$EXPECTED_CHECKS" ]; then no "案數守衛" "實跑 ${total}，預期 ${EXPECTED_CHECKS}"; fi
 echo "exec-report.tests: pass=${pass} fail=${fail}"

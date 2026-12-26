@@ -92,7 +92,7 @@ SKILL.md 的 §2 / §3 / §3.5 / §5、收尾與失敗處理的詳細範本與�
 > **設計理由**：「授權內裁量」只在各選項對全部 AC 的可觀察結果等價時才成立——放寬成「低風險歧義可自行續行」等於授權 worker **解讀規格契約**。`codex exec` 是**單輪背景任務**，沒有「停下來問 Claude」這回事，所以缺脈絡的正確語義是回 `BLOCKED` 而非提問；簡報也不設進度回報欄位——背景執行＋逐字稿落地已覆蓋。派工簡報以上方固定核心為底，官方 `codex:gpt-5-4-prompting` 的 recipe 範本不適用——其檔頭「診斷／修復類預設 write mode」與 SKILL §1 spec-first 相衝。`codex-exec` 走 stdin 純文字、路徑上沒有 XML parser，所以只有大段附件才用 XML 圈起來（見上表）。
 
 派工方式（擇一）：
-1. **Codex CLI 可用** → 先確認有 20 分鐘內諮詢憑證（exec 受 gate 攔，沒憑證會被擋）。用 Write 工具把簡報寫進 scratchpad（gate 豁免路徑），用 Bash 工具跑 `scripts/codex-exec.sh -d <repo> -f <brief> -q -o <本次專用路徑>`，**一律 `run_in_background: true`**（重任務常超過前景時限）。逐字稿存 `~/.claude/super-mode-logs/codex_exec_<ts>.txt`，最終回覆落地 `codex_exec_<ts>_last.txt`（`--output-last-message`，`-o` 可另存一份，只在派工成功時寫入，失敗時該檔不動；`-s <schema.json>` 可讓最終回覆符合固定 JSON schema、好機器驗收）。帶 `-s` 時，簡報的「輸出合約」那一格改寫成以該 schema 為輸出格式：最終回覆只輸出符合 schema 的 JSON，不保留兩段式分段，「改動檔案」與「還缺什麼」要有對應欄位。收工後照下面「交回後怎麼核對」；逐字稿只在驗收證據不足、退回重做或除錯時抽段讀。
+1. **Codex CLI 可用** → 先確認有 20 分鐘內諮詢憑證（exec 受 gate 攔，沒憑證會被擋）。第一次派工到某個目錄前，先照下面「審查時怎麼跑 git」第 1 步記下根目錄。用 Write 工具把簡報寫進 scratchpad（gate 豁免路徑），用 Bash 工具跑 `scripts/codex-exec.sh -d <repo> -f <brief> -q -o <本次專用路徑>`，**一律 `run_in_background: true`**（重任務常超過前景時限）。逐字稿存 `~/.claude/super-mode-logs/codex_exec_<ts>.txt`，最終回覆落地 `codex_exec_<ts>_last.txt`（`--output-last-message`，`-o` 可另存一份，只在派工成功時寫入，失敗時該檔不動；`-s <schema.json>` 可讓最終回覆符合固定 JSON schema、好機器驗收）。帶 `-s` 時，簡報的「輸出合約」那一格改寫成以該 schema 為輸出格式：最終回覆只輸出符合 schema 的 JSON，不保留兩段式分段，「改動檔案」與「還缺什麼」要有對應欄位。收工後照下面「交回後怎麼核對」；逐字稿只在驗收證據不足、退回重做或除錯時抽段讀。
 2. **無 CLI** → 把 `references/worker-rules.md` 與簡報一起輸出給使用者，貼到 Codex 執行。
 
 ### 交回後怎麼核對
@@ -120,11 +120,35 @@ SKILL.md 的 §2 / §3 / §3.5 / §5、收尾與失敗處理的詳細範本與�
 - 只比大小與時間、不算雜湊：內容沒變、只碰過時間的檔也會列成「修改」。大小與修改時間都沒變、只有 ctime 變的另外計數，多半是權限、屬性或雲端同步，但也可能是改完又把時間改回去。
 - 摘要的「沒比對到」不是「沒變」，那些範圍要自己查。
 - 顯示「無基準」時（例如 `-d` 是磁碟根或家目錄、頂層就超過上限、找不到 node）照樣派工，這次沒有清單可對，改用 worker 列的檔案與修改時間核對。
-- 顯示「收工後比對失敗」時也一樣自行核對，括號裡是原因：工作目錄頂層讀不到或走訪逾時、基準檔壞了，或工作目錄的 git 目錄在派工期間換了（worker 在 `-d` 子目錄裡 `git init` 時會這樣；為了安全不對新的 git 目錄跑 `git status`）。退出碼與 `-o` 不受影響。
+- 顯示「收工後比對失敗」時也一樣自行核對，括號裡是原因：工作目錄頂層讀不到或走訪逾時、基準檔壞了，或工作目錄的 git 目錄在派工期間換了（worker 在裡面建了自己的 repo；這時照下面「審查時怎麼跑 git」第 4 步停下）。退出碼與 `-o` 不受影響。
 - git 目錄比對時停用了所有 filter，以免執行 worker 寫進 git 設定的指令。代價是 Git LFS 這類檔只要大小或時間變過，就可能列成修改，即使內容相同。
 - `-d` 不要包含 `~/.claude/super-mode-logs/`（例如把 `~/.claude` 當 `-d`）：基準放在那裡，就是因為預設沙箱寫不到；`-d` 包含它時，worker 改得到基準，比對結果不能信，上面的防護也會失效。
-- worker 自己 commit 時，commit 裡的變動不算在數字裡，摘要會給出 `git diff --stat` 指令。
+- worker 自己 commit 時，commit 裡的變動不算在數字裡，摘要會給出 `git diff --stat` 指令，同樣從記下的根目錄跑。
 - **分不出是誰改的**：比對只看派工前後的差異。使用者、同步軟體、別的 session 或平行派工同時在改同一目錄時，也會列進來，不能全算成 worker 的改動。
+
+### 審查時怎麼跑 git
+交回後的 git 在沙箱外、以使用者的權限執行，而 git 設定可以指定要執行的指令（filter、fsmonitor、hook、textconv）。worker 建得出自己的 repo，也換得掉 submodule 的 `.git`；在那裡跑 `git status` 或 `git diff`，就會執行它寫的指令。所以看完變更之前，git 一律照下面跑：
+
+1. **第一次派工到某個目錄之前**，記下它的根目錄與 git 目錄，和重派紀錄寫在同一處；平行派工時每個 worktree 各記一份：
+   ```bash
+   git -C <-d 的目錄> rev-parse --show-toplevel --absolute-git-dir
+   ```
+   失敗就記「非 git」。之後只用這份紀錄，不用派工後才查到的值，也不用摘要或 `BASELINE` 段的 `root`：再次派工時，那可能已經是 worker 建的 repo。
+2. **只從記下的根目錄跑**，不在 `-d` 子目錄、submodule 或巢狀 repo 裡跑：
+   ```bash
+   git -C <根> -c core.hooksPath=/dev/null -c core.fsmonitor=false status --untracked-files=all --ignore-submodules=dirty
+   git -C <根> -c core.hooksPath=/dev/null -c core.fsmonitor=false diff --no-ext-diff --no-textconv --ignore-submodules=dirty
+   ```
+   看已 staged 的變更時，第二條加 `--cached`；只看統計加 `--stat`；限定檔案時在最後加 `-- <路徑>`。gate 放行這些寫法。根目錄路徑含空白時 `-C "<根>"` 會被擋，改成 `cd "<根>" && git -c …`。記的是「非 git」時，就算現在看得到 `.git` 也不跑 git，照檔案變動清單核對。
+3. **submodule 與巢狀 repo 裡的檔直接打開看**：上面的指令只看得到 submodule 指到哪個 commit。worker 說改了裡面的檔，或任務碰得到那裡時，開檔核對；摘要把 submodule 列在「沒比對到」只表示沒看，不表示沒變。
+4. **git 目錄換了就停**：摘要寫「工作目錄的 git 目錄換了」，或重跑第 1 步的指令、結果和紀錄不同時，不在那個目錄跑其他 git 指令，也不再派工到那裡，先回報使用者，附上新的 git 目錄在哪、它的 `config` 檔寫了什麼（用 Read 打開）。第 1 步的指令不會執行設定裡的指令，可以放心重跑。
+   - 兩個值都要比。worker 的設定可以把根目錄指回原處，只有 git 目錄會不同。
+   - 沒看到 `.git` 不代表沒換：把 `HEAD`、`objects`、`refs`、`config` 直接放在目錄裡，git 就會當成 repo。
+   - 摘要只比同一次派工的前後，沒有這個警告不代表沒換過。無基準、派工失敗、中途中止，或要再派工到同一個目錄時，先重跑第 1 步的指令來比。
+5. **仍然擋不住的**：
+   - 根目錄自己的 git 設定引用工作樹裡的檔或腳本時（例如 `include.path`，或 filter 的指令是 repo 裡的腳本），上面的旗標關不掉 filter。第一次派工前用 `git -C <根> config --list --show-origin --name-only` 看一次（只列名稱，免得把權杖印進對話）；有 `include.path` 或 filter 時，再用 `git -C <根> config --get-all <名稱>` 看值（`--get` 只會顯示最後一個）。指向工作樹裡的檔或腳本，就不跑 git，直接開檔核對。
+   - 驗收測試、建置與 commit hook 本來就會執行工作樹裡的程式，看完變更再跑。上面的旗標只用在審查；使用者授權的 commit 照常跑，不停用 hook。
+   - IDE、桌面 app 與 shell 提示字元會自己在目錄裡跑 git，這裡管不到。
 
 ### 逾時與長跑（細節）
 規則在 SKILL §3；這裡是例外與時限。
@@ -263,16 +287,16 @@ execpolicy 的 `prefix_rule` 是 **argv 前綴比對**——允許的前綴後�
 |---|:--:|---|
 | Spec-first（理解現況 / 比稿設計） | ✅ | 平行 agent 讀碼 + judge panel 比設計，再合成 spec |
 | 指揮 Codex 派工 | ❌ | `codex exec` 單線結構化下令 |
-| 審查 Codex 產出 | ✅ 但**分級** | **預設單線** diff 審查（輸入：派工摘要、worker 最終回覆、`git status`（含未追蹤與已 staged 的檔）、完整變更集合（`git diff`、`git diff --cached` 與未追蹤新檔）的 stat 與針對性 hunks、測試輸出；未追蹤的新檔 `git diff` 看不到，要直接讀。其餘不整檔重讀，驗收證據不足時才補讀相關檔案或逐字稿）；**三鏡頭對抗審查（正確性 / 安全 / 符合 spec）只在**碰安全敏感面（auth / 支付 / 使用者資料 / 檔案系統 / 外部 API / 加密）或架構層 diff 才升級。有異議退回。 |
+| 審查 Codex 產出 | ✅ 但**分級** | **預設單線** diff 審查（輸入：派工摘要、worker 最終回覆、`git status`（含未追蹤與已 staged 的檔）、完整變更集合（`git diff`、`git diff --cached` 與未追蹤新檔）的 stat 與針對性 hunks、測試輸出；git 怎麼跑見 §3「審查時怎麼跑 git」；未追蹤的新檔 `git diff` 看不到，要直接讀。其餘不整檔重讀，驗收證據不足時才補讀相關檔案或逐字稿）；**三鏡頭對抗審查（正確性 / 安全 / 符合 spec）只在**碰安全敏感面（auth / 支付 / 使用者資料 / 檔案系統 / 外部 API / 加密）或架構層 diff 才升級。有異議退回。 |
 | 里程碑回寫 | ❌ | 單線做即可 |
 
 **單一 writer 與子代理（條文是 SKILL 核心規則第 4、5 條，此處只講理由與做法）：**
 - **單一 writer pool**：`isolation: 'worktree'` 是 Claude 子代理的參數；本流程禁止 Claude 子代理派工，因此不適用於這裡的 Codex 派工。平行的 `codex exec` 必須各自在獨立的 git worktree 執行，由 orchestrator 以 `git worktree add` 建立，再用腳本的 `-d <worktree>` 指向它，避免共用 working tree 互相覆蓋。`-d <worktree>` 只決定 Codex 在哪裡跑，gate 比的仍是 session cwd；諮詢的 `-d` 與 `--scope` 照舊用同一根，不必改成 worktree（見 §3.5「憑證」）。Codex CLI 有原生 `codex exec --worktree`（在新的受管 git worktree 執行；功能常駐，`worktrees` 這個 feature 開關已無作用、僅為相容保留。`--worktree` 不能與 `--ephemeral`、`--ignore-user-config` 併用，`exec resume`／`exec review` 執行時也會拒絕，雖然兩者的 `--help` 仍列出這個旗標），本 skill 的腳本尚未接入。Codex 進程內的子代理另計：worker 預設可以自己開子代理分工，靠 `worker-rules.md` 要求同一個檔案只由一個代理寫；這是文字約定，不是強制隔離。effort 為 `ultra` 時，Codex 自帶的指示會讓 worker 主動分工，幾乎每次都會開，和全域 `~/.codex/AGENTS.md` 有沒有鼓勵委派無關；摘要看不出開了幾個。要限定單人執行就帶 `--single-agent`（效力與例外見 §3；背景見 backlog [`EXEC-NO-SUBAGENTS`](https://github.com/rockon8765/Codex-for-CC/blob/main/docs/backlog.md#EXEC-NO-SUBAGENTS)）。（`--disable multi_agent` 對宣告 multi_agent v2 的模型無效，不要拿來代替。）
 - **平行 worktree 的帶入與收回**（worker 不 commit，成果只在 worktree 裡）：
   1. 帶入：新 worktree 只有已 commit 的檔。剛生成的 `AGENTS.md`、spec 若還沒 commit，worker 讀不到，而且不會報錯。使用者已授權 commit 就先 commit 再 `git worktree add`；否則把檔案複製進去，收回時排除它們。
-  2. 審查：看 `git -C <worktree> status` 與 `git -C <worktree> diff`（未追蹤的新檔直接讀），驗收測試也在該 worktree 跑。在主 repo 跑 `git status` 看不到成果，不代表 worker 沒做事。
+  2. 審查：在該 worktree 照 §3「審查時怎麼跑 git」看 status 與 diff（`<根>` 用建立 worktree 後、派工前記下的值；未追蹤的新檔直接讀），看完再於該 worktree 跑驗收測試。在主 repo 跑 `git status` 看不到成果，不代表 worker 沒做事。
   3. 收回：經使用者授權後，在 worktree 只 `add` 這次的檔並 commit，再回主 repo `git merge <branch>`；沒先 commit 就 merge 會顯示 `Already up to date.`。不想 commit 時，在 worktree `git add` 後用 `git -C <worktree> diff --cached --binary --output=<patch 絕對路徑>` 產生 patch，再於主 repo `git apply <patch>`。
-  4. 移除：確認主 repo 已有成果，刪掉第 1 步複製進去的檔（蓋過已追蹤檔的，改用 `git -C <worktree> restore <檔>` 還原），再 `git worktree remove <worktree>`。走 commit＋merge 時，git 拒絕移除代表裡面還有沒收回的變更，先回頭查，不要加 `--force`，加了就永久丟失。走 patch 時變更沒有 commit，git 一定會拒絕：先確認 `git apply` 成功，且 `git -C <worktree> status --short` 沒有 `??`、第二欄也沒有字母（代表全都放進 patch 了），再 `git -C <worktree> reset --hard`，然後移除。被 `.gitignore` 忽略的產物不會觸發拒絕，會直接一起刪掉，要留的先搬走。
+  4. 移除：確認主 repo 已有成果，刪掉第 1 步複製進去的檔（蓋過已追蹤檔的，改用 `git -C <worktree> restore <檔>` 還原），再 `git worktree remove <worktree>`。走 commit＋merge 時，git 拒絕移除代表裡面還有沒收回的變更，先回頭查，不要加 `--force`，加了就永久丟失。走 patch 時變更沒有 commit，git 一定會拒絕：先確認 `git apply` 成功，且 `git -C <worktree> status --short` 沒有 `??`、第二欄也沒有字母（代表全都放進 patch 了；旗標照 §3「審查時怎麼跑 git」，submodule 裡的變更這樣看不到，要另外確認），再 `git -C <worktree> reset --hard`，然後移除。被 `.gitignore` 忽略的產物不會觸發拒絕，會直接一起刪掉，要留的先搬走。
   5. 憑證：第 3、4 步都要憑證，排在同一次諮詢後連續做完（commit、merge 之後最多只剩 3 分鐘）；第 1 步的 commit、`git worktree add` 與派工用派工前那次諮詢。
 - **Claude 的子代理不得自行諮詢／派工**：代價有三層——N 個平行子代理各自諮詢會燒 Codex 額度；任一子代理的諮詢會 mint **全機**憑證（憑證不分代理）；其中任一次 commit 會把**全體**憑證降到 3 分鐘。所以由主線統一諮詢與派工，審查子代理要跑的 build / verify（如 `npm run build`、`go build`）也交主線在有憑證時跑。consult-gate 在子代理內同樣會觸發；「需要 20 分鐘內諮詢憑證」那則拒絕訊息含「子代理請回報 orchestrator 後停手」的分支，但「憑證屬於另一個專案」與 MCP 硬拒兩則訊息沒有（前者直接叫人重新諮詢），子代理撞到任何一則都照本條回報主線、不要自行諮詢。
 **審查產出 findings 後先呈報使用者選擇要修哪些，勿自動批次修。**
@@ -308,7 +332,7 @@ execpolicy 的 `prefix_rule` 是 **argv 前綴比對**——允許的前綴後�
      node ~/.claude/skills/超級模式/lib/exec-report.js after <state 的路徑> <逐字稿路徑>
      ```
      git 目錄只有 `<state>.head`、沒有 `<state>` 本身，屬正常，直接跑就好；印出 `ENOENT` 才代表基準已經不在。核對完可以刪掉 `<state>` 與 `<state>.head`；不刪的話，`off`／`cleanup` 會在 14 天後清掉。
-     基準已不在時，非 git 目錄改用 `find <cwd> -name .git -prune -o -type f -newermt <started> -print`（看不到刪除、保留舊時間的複製，也看不到和 `started` 同一秒的檔），git 目錄用 `BASELINE` 段列的 HEAD 與狀態核對（最多列 2,000 筆，其餘只在 `<state>.head`）。`_last.txt` 一開始就會被建成 0 bytes，存在不代表做完；有內容代表 worker 交回了最終回覆，但沒有退出碼可證明程序正常結束。
+     基準已不在時，非 git 目錄改用 `find <cwd> -name .git -prune -o -type f -newermt <started> -print`（看不到刪除、保留舊時間的複製，也看不到和 `started` 同一秒的檔），git 目錄照 §3「審查時怎麼跑 git」看目前狀態，與 `BASELINE` 段列的 HEAD 與狀態核對（最多列 2,000 筆，其餘只在 `<state>.head`）。`_last.txt` 一開始就會被建成 0 bytes，存在不代表做完；有內容代表 worker 交回了最終回覆，但沒有退出碼可證明程序正常結束。
   2026-12-26 macOS 實測：用 Claude Code 的 TaskStop 中止，stub 與真的 Codex CLI 0.180.0 都整棵停，包括 worker 起的 shell，檔案不再變動（各一次）；只強殺腳本程序時（stub，兩次），codex 會繼續跑、繼續寫檔。
 - **重派上限**（同一個步驟累計，不因改名、拆步或換簡報檔重算；紀錄寫在規格 md，沒有規格 md 就寫在新簡報開頭。腳本不計次，只在每次收工時印條件）：
   - 重派前先寫出上次為什麼失敗、這次改了什麼。原因沒變就不重派；唯一例外是模型容量不足、登入失效這類暫時性失敗，可以原樣重試一次，照樣計次。
