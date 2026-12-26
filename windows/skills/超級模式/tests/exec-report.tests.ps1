@@ -5,6 +5,7 @@
 #     worker 說沒完成也不改退出碼；worker 的話每行有「  | 」前綴，冒充不了腳本自己的行。
 #   - 基準在呼叫 codex **之前**就寫進逐字稿（stub 在執行當下把逐字稿複製一份出來比對；另有強殺案）。
 #   - git 目錄：HEAD＋status，派工前就髒的檔再被改也要看得到；不得寫進 .git。非 git：檔案清單。
+#   - 收工後的 git 指令在沙箱外跑：不得執行 worker 埋在 submodule 或新 git 目錄裡的 filter。submodule 一律列進沒比對到。
 #   - 超出上限、忽略的檔、連結、只比大小時間的檔都要明說沒比對到。基準失敗只印「無基準」，不改退出碼。
 #   - worker 規則自動接在簡報前面，可關；規則檔不存在時警告並照原簡報派工。
 #   - -SingleAgent 才傳 --no-subagents；CLI 不支援時不得派工。
@@ -107,14 +108,14 @@ if ($env:XR_BADTEMP) { $env:TEMP = $env:XR_BADTEMP; $env:TMP = $env:XR_BADTEMP }
 exit $LASTEXITCODE
 '@, (New-Object System.Text.UTF8Encoding $true))
 
-# 受測腳本的改版副本：$limit 換掉檔數上限；沒有 $withRules 時旁邊不放規則檔。
-function New-SutCopy([string]$name, [int]$limit, [bool]$withRules) {
+# 受測腳本的改版副本：$limit 換掉檔數上限；$from／$to 換掉一段原文（要剛好出現一次）；沒有 $withRules 時旁邊不放規則檔。
+function New-SutCopy([string]$name, [int]$limit, [bool]$withRules, [string]$from = '', [string]$to = '') {
   $dir = Join-Path $root $name
   $src = [System.IO.File]::ReadAllText($ExecSut, $utf8)
-  if ($limit) {
-    $from = '$BASE_MAX_FILES = 20000'
-    if (($src.Length - $src.Replace($from, '').Length) -ne $from.Length) { throw "改不到上限常數：$from" }
-    $src = $src.Replace($from, '$BASE_MAX_FILES = ' + $limit)
+  if ($limit) { $from = '$BASE_MAX_FILES = 20000'; $to = '$BASE_MAX_FILES = ' + $limit }
+  if ($from) {
+    if (($src.Length - $src.Replace($from, '').Length) -ne $from.Length) { throw "改不到這段原文：$from" }
+    $src = $src.Replace($from, $to)
   }
   New-Item -ItemType Directory -Path (Join-Path $dir "scripts") -Force | Out-Null
   [System.IO.File]::WriteAllText((Join-Path $dir "scripts\codex-exec.ps1"), $src.TrimStart([char]0xFEFF), (New-Object System.Text.UTF8Encoding $true))
@@ -242,6 +243,56 @@ fs.writeFileSync('中文 檔.txt', 'x\n'); fs.unlinkSync('untracked.txt'); fs.mk
   Check "B12 更名列出來源" (Test-Line $r.Out '  更名或複製  a.txt → moved.txt') $r.Ctx
   Check "B13 內容沒變、只被 git add ⇒ 不說成修改" ((Test-Line $r.Out '  只有 git 狀態改變（ M → M ）  same.txt') -and (Test-Has $r.Out '新增 0、修改 0、刪除 0、其他 2')) $r.Ctx
 
+  Write-Output "§S 收工後的 git 在沙箱外跑，不得執行 worker 埋的指令"
+  # 陷阱：worker 在自己建的 repo 裡設 filter.evil.clean，配上 .gitattributes 與改過的檔；在那個 repo 跑 git status 就會執行它。
+  # 改過的檔要大小相同、時間不同：較舊的 git 遇到大小不同就直接判定有改，不讀內容、不跑 filter（2.54.0 本機實測，2.56.1.windows.2 的 CI 結果相符；2.98.0 兩種都會跑）。
+  # 每個「不執行」都配一條對照：同一個陷阱，換成拿掉那道防護的腳本副本，標記檔要出現。沒有對照，陷阱失效時也會是綠的。
+  $pwned = Join-Path $root "pwned"; $env:XR_PWNED = $pwned
+  $evil = @'
+const g = (...a) => require('child_process').execFileSync(process.env.XR_GIT, ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'core.autocrlf=false', ...a]);
+g('init', '-q'); g('add', 's.txt'); g('commit', '-qm', 'x');
+g('config', 'filter.evil.clean', 'echo x > "$XR_PWNED"; cat');
+fs.writeFileSync('.gitattributes', '* filter=evil\n'); fs.writeFileSync('s.txt', 'x\n'); fs.utimesSync('s.txt', new Date(2001, 1, 1), new Date(2001, 1, 1));
+'@
+  $evilSub = "process.chdir('sub'); fs.rmSync('.git', { recursive: true, force: true });`n" + $evil
+  function Test-Pwned {
+    $hit = Test-Path -LiteralPath $pwned
+    Remove-Item -LiteralPath $pwned -Force -ErrorAction SilentlyContinue
+    return $hit
+  }
+  $dSrc = New-Dir "subsrc"; Write-Utf8 (Join-Path $dSrc "s.txt") "s`n"
+  Invoke-Git $dSrc init -q; Invoke-Git $dSrc add -A; Invoke-Git $dSrc commit -q -m sub
+  function New-Super([string]$name) {   # 有一個 submodule（sub）的 repo
+    $d = New-Dir $name; Write-Utf8 (Join-Path $d "a.txt") "one`n"
+    Invoke-Git $d init -q; Invoke-Git $d add -A
+    Invoke-Git $d -c protocol.file.allow=always submodule --quiet add ($dSrc.Replace('\', '/')) sub
+    Invoke-Git $d commit -q -m init
+    return $d
+  }
+  function New-Outer([string]$name) {   # 回傳 repo 裡的子目錄 work
+    $d = New-Dir $name; Write-Utf8 (Join-Path $d "work\s.txt") "s`n"
+    Invoke-Git $d init -q; Invoke-Git $d add -A; Invoke-Git $d commit -q -m init
+    return (Join-Path $d "work")
+  }
+  $dS = New-Super "super"
+  $r = Invoke-Sut @{ Dir = $dS }
+  Check "S1 submodule 沒被動過也列進沒比對到" ((Test-Has $r.Out '比對範圍內沒有變動') -and (Test-Line $r.Out '沒比對到：.gitignore 忽略的檔；巢狀 repo／submodule 的內容：sub')) $r.Ctx
+  $r = Invoke-Sut @{ Dir = $dS; Worker = $evilSub }
+  Check "S2 submodule 的 .git 被換掉 ⇒ 不執行" (-not (Test-Pwned) -and $r.Code -eq 0 -and $r.Ran -eq 1) $r.Ctx
+  Check "S3 指到別的 commit 看得出來，內容仍列進沒比對到（不重複）" ((Test-Line $r.Out '  修改  sub') -and (Test-Line $r.Out '沒比對到：.gitignore 忽略的檔；巢狀 repo／submodule 的內容：sub')) $r.Ctx
+  $noSub = New-SutCopy "sut-nosub" 0 $true "--untracked-files=all --ignore-submodules=dirty'" "--untracked-files=all'"
+  $r = Invoke-Sut @{ Dir = (New-Super "super2"); Sut = $noSub; Worker = $evilSub }
+  Check "S4 對照：拿掉 --ignore-submodules=dirty，S2 的陷阱就會執行" ((Test-Pwned) -and $r.Code -eq 0 -and $r.Ran -eq 1) $r.Ctx
+  $dW = New-Outer "outer"
+  $r = Invoke-Sut @{ Dir = $dW; Worker = "fs.writeFileSync('n.txt','2');" }
+  Check "S5 -Dir 是子目錄、git 目錄沒換 ⇒ 照常比對" ($r.Code -eq 0 -and (Test-Has $r.Out '檔案變動（git status 派工前後比對，路徑從 ') -and (Test-Line $r.Out '  新增  work/n.txt')) $r.Ctx
+  $r = Invoke-Sut @{ Dir = $dW; Worker = $evil }
+  Check "S6 -Dir 子目錄裡被 git init ⇒ 不執行，退出碼不變" (-not (Test-Pwned) -and $r.Code -eq 0 -and $r.Ran -eq 1) $r.Ctx
+  Check "S7 說明比對失敗的原因" (Test-Has $r.Out '檔案變動：收工後比對失敗（工作目錄的 git 目錄換了') $r.Ctx
+  $noDirCheck = New-SutCopy "sut-nodircheck" 0 $true 'if (-not [string]::Equals((Get-GitDirPath $before.Git $cwd), $before.GitDir, [StringComparison]::Ordinal)) {' 'if ($false) {'
+  $r = Invoke-Sut @{ Dir = (New-Outer "outer2"); Sut = $noDirCheck; Worker = $evil }
+  Check "S8 對照：拿掉 git 目錄的檢查，S6 的陷阱就會執行" ((Test-Pwned) -and $r.Code -eq 0 -and $r.Ran -eq 1) $r.Ctx
+
   Write-Output "§C 上限與無基準"
   $small = New-SutCopy "sut-small" 5 $true
   $dC = New-Dir "many"
@@ -320,7 +371,7 @@ fs.writeFileSync('中文 檔.txt', 'x\n'); fs.unlinkSync('untracked.txt'); fs.mk
   foreach ($h in $hits) { Stop-Process -Id $h.ProcessId -Force -ErrorAction SilentlyContinue }   # 都是本測試啟動的 stub（檔名含本次隨機碼）
 
   # 案數守衛：只證明沒少跑案。
-  $expected = 55
+  $expected = 63
   $ran = $script:pass + $script:fail
   Check "案數守衛：實跑 $expected 案" ($ran -eq $expected) ("實跑=" + $ran)
 }
