@@ -93,14 +93,17 @@ function Read-TextSmart([string]$path) {
 }
 
 # 跑一個有時限的外部查詢（git、codex --help）。用 .NET Process 而不是 `&`：不碰 $LASTEXITCODE、不受呼叫端 preference
-# 影響，也能逾時中止。啟動失敗或逾時丟例外，由呼叫端決定怎麼辦。$envVars 只加給這個子程序。
+# 影響，也能逾時中止。啟動失敗或逾時丟例外，由呼叫端決定怎麼辦。$envVars 只影響這個子程序；值是 $null 代表拿掉那個變數。
 function Invoke-Bounded([string]$file, [string]$arguments, [string]$cwd, [int]$timeoutSec, [hashtable]$envVars = @{}) {
   $psi = New-Object System.Diagnostics.ProcessStartInfo
   $psi.FileName = $file; $psi.Arguments = $arguments; $psi.WorkingDirectory = $cwd
   $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
   $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
   $psi.StandardOutputEncoding = New-Object System.Text.UTF8Encoding $false
-  foreach ($k in $envVars.Keys) { $psi.EnvironmentVariables[$k] = [string]$envVars[$k] }
+  $psi.StandardErrorEncoding = New-Object System.Text.UTF8Encoding $false
+  foreach ($k in $envVars.Keys) {
+    if ($null -eq $envVars[$k]) { $psi.EnvironmentVariables.Remove($k) } else { $psi.EnvironmentVariables[$k] = [string]$envVars[$k] }
+  }
   $proc = [System.Diagnostics.Process]::Start($psi)
   try {
     $proc.StandardInput.Close()
@@ -110,7 +113,7 @@ function Invoke-Bounded([string]$file, [string]$arguments, [string]$cwd, [int]$t
       throw ('逾時 ' + $timeoutSec + ' 秒：' + [System.IO.Path]::GetFileName($file) + ' ' + $arguments)
     }
     if (-not [System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]@($so, $se), 5000)) { throw '讀取輸出逾時' }
-    return @{ Code = $proc.ExitCode; Out = $so.Result }
+    return @{ Code = $proc.ExitCode; Out = $so.Result; Err = $se.Result }
   }
   finally { $proc.Dispose() }
 }
@@ -192,9 +195,11 @@ function Get-FileScan([string]$root, $skip, [int]$max) {
 #   - 跑 status 前停用所有 filter（Get-FilterOffEnv）。代價：Git LFS 這類檔的大小或時間變過，就會列成修改，即使內容相同。
 #   - status 帶 --ignore-submodules=dirty：只比 submodule 指到哪個 commit，不進去跑 status；它的 .git 是 worker 換得掉的。
 #   - 收工後先確認 git 目錄還是派工前那一個，才跑 status（見 Get-DirState）：-Dir 是 repo 的子目錄時，worker 可以在裡面建自己的 repo。
+#   - 拿掉環境裡的 GIT_DIR、GIT_WORK_TREE、GIT_INDEX_FILE（例如從 git hook 啟動時會有）：只看 -Dir 所在的 repo。
 $GIT_SAFE = '--no-optional-locks -c core.fsmonitor=false '
+$GIT_NO_HEAD = '（還沒有 commit）'
 function Invoke-SafeGit([string]$git, [string]$arguments, [string]$cwd, [hashtable]$envVars = @{}) {
-  return Invoke-Bounded $git ($GIT_SAFE + $arguments) $cwd $BASE_GIT_SEC ($envVars + @{ GIT_NO_LAZY_FETCH = '1' })
+  return Invoke-Bounded $git ($GIT_SAFE + $arguments) $cwd $BASE_GIT_SEC ($envVars + @{ GIT_NO_LAZY_FETCH = '1'; GIT_DIR = $null; GIT_WORK_TREE = $null; GIT_INDEX_FILE = $null })
 }
 # 停用 filter 的環境變數：用 GIT_CONFIG_* 蓋過 repo 的設定。使用者自己設的 GIT_CONFIG_* 接在前面，不蓋掉。
 # 不用 -c 傳：filter 名稱可以含「=」，-c 會在那裡切斷，蓋到別的鍵。列不出設定就丟例外，呼叫端不會退回沒有防護的 status。
@@ -230,7 +235,7 @@ function Get-SubmodulePaths([string]$git, [string]$top) {
     if ($l.StartsWith('160000 ', [StringComparison]::Ordinal)) { $l.Substring($l.IndexOf([char]9) + 1) }
   }
 }
-# git 的 HEAD 與 status。逐檔列出未追蹤的檔。
+# git 的 HEAD 與 status。逐檔列出未追蹤的檔。Warn＝status 印的警告：讀不到的資料夾（路徑太長、沒有權限）只在這裡看得到，退出碼仍是 0。
 function Get-GitScan([string]$git, [string]$cwd, [string]$top) {
   $h = Invoke-SafeGit $git 'rev-parse --verify -q HEAD' $cwd
   $st = Invoke-SafeGit $git 'status --porcelain -z --untracked-files=all --ignore-submodules=dirty' $cwd (Get-FilterOffEnv $git $cwd)
@@ -242,10 +247,13 @@ function Get-GitScan([string]$git, [string]$cwd, [string]$top) {
     $code = $parts[$i].Substring(0, 2); $path = $parts[$i].Substring(3)
     $info = $null
     try { $info = New-Object System.IO.FileInfo ([System.IO.Path]::Combine($top, $path.Replace('/', '\'))) } catch {}
-    $files[$path] = New-FileRecord $code $info
+    $twice = $null   # 移出索引但檔案還在的檔會列兩次（D 與 ??）：合併狀態碼，後一筆不蓋掉前一筆
+    $both = $(if ($files.TryGetValue($path, [ref]$twice)) { $twice.Code + '+' + $code } else { $code })
+    $files[$path] = New-FileRecord $both $info
     if ($code -match '[RC]' -and ($i + 1) -lt $parts.Count) { $i++; $files[$path].From = $parts[$i] }   # 更名／複製：下一格是來源路徑
   }
-  return @{ Files = $files; Head = $(if ($h.Code -eq 0) { $h.Out.Trim() } else { '（還沒有 commit）' }) }
+  $warn = @($st.Err -split "`r?`n" | Where-Object { $_.Trim() } | ForEach-Object { $_ -replace '[\x00-\x1f\x7f-\x9f]', ' ' })
+  return @{ Files = $files; Head = $(if ($h.Code -eq 0) { $h.Out.Trim() } else { $GIT_NO_HEAD }); Warn = $warn }
 }
 
 # $before 空＝派工前；收工時帶入派工前的狀態，沿用同一種模式與同一個範圍（worker 新建的 .git 不會讓它改跑 git）。
@@ -256,10 +264,10 @@ function Get-DirState([string]$cwd, $before) {
         throw '工作目錄的 git 目錄換了，可能是 worker 在裡面 git init；為了安全沒有對它跑 git status'
       }
       $s = Get-GitScan $before.Git $cwd $before.Root
-      return @{ Mode = 'git'; Root = $before.Root; Files = $s.Files; Head = $s.Head; Skipped = $null; Subs = @(Get-SubmodulePaths $before.Git $before.Root) }
+      return @{ Mode = 'git'; Root = $before.Root; Files = $s.Files; Head = $s.Head; Warn = $s.Warn; Skipped = $null; Subs = @(Get-SubmodulePaths $before.Git $before.Root) }
     }
     $s = Get-FileScan $cwd $before.Skipped ($before.Files.Count + $BASE_MAX_FILES)
-    return @{ Mode = 'files'; Root = $cwd; Files = $s.Files; Head = ''; Skipped = $s.Skipped }
+    return @{ Mode = 'files'; Root = $cwd; Files = $s.Files; Head = ''; Warn = @(); Skipped = $s.Skipped }
   }
   $state = $null; $why = '不是 git 目錄'
   if ($gitDir) {
@@ -274,7 +282,7 @@ function Get-DirState([string]$cwd, $before) {
         elseif ($top.Code -eq 0 -and $top.Out.Trim()) {
           $rootPath = $top.Out.Trim().Replace('/', '\')
           $s = Get-GitScan $git.Source $cwd $rootPath
-          $state = @{ Mode = 'git'; Root = $rootPath; Files = $s.Files; Head = $s.Head; Skipped = $null; Git = $git.Source; GitDir = (Get-GitDirPath $git.Source $cwd) }
+          $state = @{ Mode = 'git'; Root = $rootPath; Files = $s.Files; Head = $s.Head; Warn = $s.Warn; Skipped = $null; Git = $git.Source; GitDir = (Get-GitDirPath $git.Source $cwd) }
         }
       }
       catch { $state = $null }
@@ -284,7 +292,7 @@ function Get-DirState([string]$cwd, $before) {
     if ([System.IO.Path]::GetPathRoot($cwd) -eq $cwd) { throw '工作目錄是磁碟根，範圍太大' }
     $s = Get-FileScan $cwd $null $BASE_MAX_FILES
     if ($s.Skipped.ContainsKey('')) { throw ('工作目錄頂層' + $s.Skipped['']) }
-    $state = @{ Mode = 'files'; Root = $cwd; Files = $s.Files; Head = ''; Skipped = $s.Skipped; Why = $why }
+    $state = @{ Mode = 'files'; Root = $cwd; Files = $s.Files; Head = ''; Warn = @(); Skipped = $s.Skipped; Why = $why }
   }
   $left = [long]$BASE_HASH_TOTAL; $sw = [System.Diagnostics.Stopwatch]::StartNew(); $plain = 0
   foreach ($k in $state.Files.Keys) {
@@ -310,42 +318,68 @@ function Test-FileChanged($old, $new, [string]$full, $ctx) {
   }
   return ($old.Ticks -ne $new.Ticks)
 }
-# 回傳 @{ Lines=每個變動一行; Add; Mod; Del; Other; Notes=沒比對到什麼 }
+# 已從索引移除、檔案還在（git rm --cached）。DU、DD 是合併衝突，不算。
+function Test-IndexOnly($r) { return ($r.Code -match '^D ' -and $r.Len -ge 0) }
+# 回傳 @{ Lines=每個變動一行; Add; Mod; Del; Other; Hints=怎麼看沒列出的變動; Notes=沒比對到什麼; Warn=git 警告全文 }
 function Compare-DirState($b, $a) {
   $lines = New-Object 'System.Collections.Generic.List[string]'
   $notes = New-Object 'System.Collections.Generic.List[string]'
+  $hints = New-Object 'System.Collections.Generic.List[string]'
   $n = @{ Add = 0; Mod = 0; Del = 0; Other = 0 }
   $ctx = @{ Sw = [System.Diagnostics.Stopwatch]::StartNew(); Plain = [int]$b.Plain }
+  $movedFrom = @($b.Files.Values | Where-Object { $_.Code -match 'R' -and $_.From } | ForEach-Object { $_.From })   # 派工前就已更名：舊檔名本來就不在了
   foreach ($k in $a.Files.Keys) {
     $new = $a.Files[$k]
     $full = [System.IO.Path]::Combine($a.Root, $k.Replace('/', '\'))
     $old = $null
-    if ($b.Files.TryGetValue($k, [ref]$old)) {
-      if (-not (Test-FileChanged $old $new $full $ctx) -and $old.From -ceq $new.From) {
+    $known = $b.Files.TryGetValue($k, [ref]$old)
+    $unindexed = (Test-IndexOnly $new) -and -not ($known -and (Test-IndexOnly $old))   # 這次才移出索引
+    if ($known) {
+      if (-not (Test-FileChanged $old $new $full $ctx) -and ($old.From -ceq $new.From -or -not $new.From)) {
         # 內容沒變、只有狀態碼變（例如被 git add）：不說成修改。
-        if ($old.Code -cne $new.Code) { $n.Other++; $lines.Add('只有 git 狀態改變（' + $old.Code + ' → ' + $new.Code + '）  ' + $k) }
+        if ($unindexed) { $n.Other++; $lines.Add('移出 git 索引，檔案還在  ' + $k) }
+        elseif ($old.Code -cne $new.Code) { $n.Other++; $lines.Add('只有 git 狀態改變（' + $old.Code + ' → ' + $new.Code + '）  ' + $k) }
         continue
       }
     }
     elseif ($b.Mode -eq 'files') { $n.Add++; $lines.Add('新增  ' + $k); continue }
-    if ($new.From) { $n.Other++; $lines.Add('更名或複製  ' + $new.From + ' → ' + $k) }
-    elseif ($new.Code -match 'D') { $n.Del++; $lines.Add('刪除  ' + $k) }
-    elseif (-not $old -and $new.Code -match '[?A]') { $n.Add++; $lines.Add('新增  ' + $k) }
-    else { $n.Mod++; $lines.Add('修改  ' + $k + $(if ($old -and $b.Mode -eq 'git') { '（派工前就有未提交的變更）' } else { '' })) }
+    if (-not $known -and $new.Len -lt 0 -and $movedFrom -ccontains $k) { continue }
+    # 派工前就已更名的檔，來源路徑前後相同：這次的變動是改內容或刪除，不是更名。
+    $renamed = $new.From -and -not ($known -and $old.From -ceq $new.From)
+    if ($new.Code -match 'D' -and $new.Len -lt 0) { $n.Del++; $lines.Add('刪除  ' + $k + $(if ($renamed) { '（由 ' + $new.From + ' 更名而來）' } else { '' })) }
+    elseif ($renamed) { $n.Other++; $lines.Add('更名或複製  ' + $new.From + ' → ' + $k) }
+    elseif ($unindexed -and -not $known) { $n.Other++; $lines.Add('移出 git 索引，檔案還在  ' + $k) }
+    elseif (-not $known -and $new.Code -match '[?A]') { $n.Add++; $lines.Add('新增  ' + $k) }
+    else {
+      $n.Mod++
+      $lines.Add('修改  ' + $k + $(if ($known -and $b.Mode -eq 'git') { '（派工前就有未提交的變更' + $(if ($unindexed) { '；這次另外移出 git 索引' } else { '' }) + '）' } else { '' }))
+    }
   }
+  $movedAway = @($a.Files.Values | Where-Object { $_.Code -match 'R' -and $_.From } | ForEach-Object { $_.From })
   foreach ($k in $b.Files.Keys) {
     if ($a.Files.ContainsKey($k)) { continue }
     $there = [System.IO.File]::Exists([System.IO.Path]::Combine($b.Root, $k.Replace('/', '\')))
-    if (-not $there -and ($b.Mode -eq 'files' -or $b.Files[$k].Code -eq '??')) { $n.Del++; $lines.Add('刪除  ' + $k) }
+    # 上面已列成更名的來源，或派工前更名過、這次又改名的中間檔名：不另外算成刪除。
+    if (-not $there -and ($movedAway -ccontains $k -or ($b.Files[$k].From -and $movedAway -ccontains $b.Files[$k].From))) { continue }
+    if (-not $there -and ($b.Mode -eq 'files' -or $b.Files[$k].Code -eq '??' -or $b.Files[$k].Len -ge 0)) { $n.Del++; $lines.Add('刪除  ' + $k) }
     elseif ($b.Mode -eq 'git') { $n.Other++; $lines.Add('不再是未提交變更（改回 HEAD 或已 commit）  ' + $k) }
     else { $n.Other++; $lines.Add('結果不明（收工後沒掃到）  ' + $k) }
   }
-  if ($b.Head -ne $a.Head) { $n.Other++; $lines.Insert(0, 'HEAD 改變  ' + $b.Head + ' → ' + $a.Head) }
+  if ($b.Head -ne $a.Head) {
+    $n.Other++; $lines.Insert(0, 'HEAD 改變  ' + $b.Head + ' → ' + $a.Head)
+    if ($a.Head -ne $GIT_NO_HEAD) {
+      $hints.Add('HEAD 變了，commit 裡的變動不算在上面的數字：用 git ' + $(if ($b.Head -ne $GIT_NO_HEAD) { 'diff --no-ext-diff --no-textconv --stat ' + $b.Head + ' ' + $a.Head } else { 'log --no-ext-diff --no-textconv --stat' }) +
+        ' 看（從派工前記下的根目錄跑，見 orchestration「審查時怎麼跑 git」）。')
+    }
+  }
+  $warn = @()
   if ($b.Mode -eq 'git') {
     $notes.Add('.gitignore 忽略的檔')
     # 巢狀 repo 與 submodule 的內容一律沒看（見 Get-GitScan 上面的安全說明）；在 status 裡只是一個資料夾，看得到的只有狀態碼。
     $nested = @(@($a.Files.Keys | Where-Object { $a.Files[$_].Len -lt 0 -and $a.Files[$_].Code -notmatch 'D' }) + $a.Subs | Select-Object -Unique)
     if ($nested.Count) { $notes.Add('巢狀 repo／submodule 的內容：' + (@($nested | Select-Object -First 5) -join '、') + $(if ($nested.Count -gt 5) { '…' } else { '' })) }
+    $warn = @(@($b.Warn) + @($a.Warn) | Where-Object { $_ } | Select-Object -Unique)
+    if ($warn.Count) { $notes.Add('git status 有警告，那些地方可能沒看到：' + (@($warn | Select-Object -First 5 | ForEach-Object { $_.Substring(0, [Math]::Min(200, $_.Length)) }) -join '、') + $(if ($warn.Count -gt 5) { '…' } else { '' })) }
   }
   else {
     $dirs = @($b.Skipped.Keys | ForEach-Object { $_ + '（' + $b.Skipped[$_] + '）' }) +
@@ -353,7 +387,7 @@ function Compare-DirState($b, $a) {
     if ($dirs.Count) { $notes.Add([string]$dirs.Count + ' 個資料夾：' + (@($dirs | Select-Object -First 5) -join '、') + $(if ($dirs.Count -gt 5) { '…' } else { '' })) }
   }
   if ($ctx.Plain) { $notes.Add([string]$ctx.Plain + ' 個檔只比大小與修改時間，沒比內容') }
-  return @{ Lines = $lines; Add = $n.Add; Mod = $n.Mod; Del = $n.Del; Other = $n.Other; Notes = $notes }
+  return @{ Lines = $lines; Add = $n.Add; Mod = $n.Mod; Del = $n.Del; Other = $n.Other; Hints = $hints; Notes = $notes; Warn = $warn }
 }
 function Format-BaseLine([string]$path, $r) {
   return ($r.Code + "`t" + $r.Len + "`t" + $(if ($r.Ticks) { ([datetime]$r.Ticks).ToString('yyyy-MM-ddTHH:mm:ssZ') } else { '-' }) +
@@ -572,6 +606,7 @@ try {
   if ($base) {
     $head.Add('mode: ' + $base.Mode + ' ; root: ' + $base.Root + $(if ($base.Mode -eq 'git') { ' ; HEAD: ' + $base.Head } else { '（' + $base.Why + '）' }) + ' ; entries: ' + $base.Files.Count)
     if ($base.Skipped) { foreach ($k in $base.Skipped.Keys) { $head.Add('skipped: ' + $k + '（' + $base.Skipped[$k] + '）') } }
+    foreach ($w in $base.Warn) { $head.Add($w) }
     $head.Add("git`tsize`tmtime(UTC)`tsha256(前16碼)`tpath")
     foreach ($k in $base.Files.Keys) { $head.Add((Format-BaseLine $k $base.Files[$k])) }
   }
@@ -668,10 +703,11 @@ elseif ($base) {
       $changeLines.Add('檔案變動（' + $how + '）：新增 ' + $diff.Add + '、修改 ' + $diff.Mod + '、刪除 ' + $diff.Del + $(if ($diff.Other) { '、其他 ' + $diff.Other } else { '' }))
     }
     else { $changeLines.Add('檔案變動（' + $how + '）：比對範圍內沒有變動') }
-    try { Add-Content -LiteralPath $log -Value (@('===== CHANGES =====') + @($changeLines) + @($diff.Lines) + @($diff.Notes | ForEach-Object { '沒比對到：' + $_ })) -Encoding utf8 -ErrorAction Stop; $rest = '個見逐字稿的 CHANGES 段' }
+    try { Add-Content -LiteralPath $log -Value (@('===== CHANGES =====') + @($changeLines) + @($diff.Lines) + @($diff.Hints) + @($diff.Notes | ForEach-Object { '沒比對到：' + $_ }) + @($diff.Warn)) -Encoding utf8 -ErrorAction Stop; $rest = '個見逐字稿的 CHANGES 段' }
     catch { $rest = '個沒列出，而且清單寫不進逐字稿，請自行核對' }
     foreach ($l in @($diff.Lines | Select-Object -First $BASE_SHOW)) { $changeLines.Add('  ' + $l) }
     if ($diff.Lines.Count -gt $BASE_SHOW) { $changeLines.Add('  …另外 ' + ($diff.Lines.Count - $BASE_SHOW) + ' ' + $rest) }
+    foreach ($l in $diff.Hints) { $changeLines.Add($l) }
     if ($diff.Notes.Count) { $changeLines.Add('沒比對到：' + ($diff.Notes -join '；')) }
   }
   catch { $changeLines.Clear(); $changeLines.Add("檔案變動：收工後比對失敗（$($_.Exception.Message)），派工前的基準在逐字稿") }

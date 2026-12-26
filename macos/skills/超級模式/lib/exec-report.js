@@ -313,8 +313,11 @@ function gitAfter(head, limits) {
     else if (/[?A]/.test(f.code)) d.add.push(k);
     else d.mod.push(k);
   }
+  // 上面已列成更名的來源，或派工前更名過、這次又改名的中間檔名：不另外算成刪除。更名後又刪掉的不算，那個檔真的沒了。
+  const movedAway = new Set([...s.files.values()].filter((f) => f.from && f.code.includes('R') && f.state !== 'gone').map((f) => f.from));
   for (const [k, p] of before) { // 派工前列在 status、現在沒有了
     const now = look(path.join(head.root, k));
+    if (now.state === 'gone' && (movedAway.has(k) || (p.from && movedAway.has(p.from)))) continue;
     const wrote = now.st && (!p.st || changed(p.st, now.st) === 'mod') ? '；派工期間被寫過' : '';
     if (now.state === 'gone' && p.state !== 'gone') d.del.push(k);
     else if (now.state === 'unreadable') d.other.push(['結果不明（收工後讀不到）', k]);

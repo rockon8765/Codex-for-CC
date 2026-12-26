@@ -344,6 +344,23 @@ WORKER='git reset -q'
 run "$B" -q
 hasnt "H18 派工前就不在的舊檔名 ⇒ 不說成這次刪除"  "$OUT" "刪除  a.txt"
 has   "H19 刪除是 0"                       "$OUT" "刪除 0"
+newrepo dirtymove
+echo mine >> "$B/a.txt"
+WORKER='git mv a.txt a2.txt'
+run "$B" -q
+line  "H20 派工前就髒的檔被更名 ⇒ 列出更名"       "$OUT" "  更名或複製  a.txt → a2.txt"
+has   "H21 更名來源不另外算刪除"               "$OUT" "新增 0、修改 0、刪除 0、其他 1"
+newrepo twicemoved
+g mv a.txt a2.txt
+WORKER='git mv a2.txt a3.txt'
+run "$B" -q
+line  "H22 已更名的檔又改一次名 ⇒ 列出更名"       "$OUT" "  更名或複製  a.txt → a3.txt"
+has   "H23 中間的檔名不另外算刪除"              "$OUT" "新增 0、修改 0、刪除 0、其他 1"
+newrepo movedgone
+echo mine >> "$B/a.txt"
+WORKER='git mv a.txt a2.txt; rm a2.txt'
+run "$B" -q
+line  "H24 對照：更名後又刪掉 ⇒ 原本的檔照樣算刪除" "$OUT" "  刪除  a.txt"
 
 echo "§S 收工後的 git 在沙箱外跑，不得執行 worker 埋的指令"
 # 大小相同、時間不同：git status 才會去讀內容、跑 filter。
@@ -722,7 +739,7 @@ line  "F17 用留下的基準補做比對：新增"            "$RECOVER" "  新
 line  "F18 也看得到刪除"                      "$RECOVER" "  刪除  during.txt"
 pgrep -f "$LEAF" | while read -r pid; do kill "$pid" 2>/dev/null; done   # 都是本測試啟動的 stub（檔名含本次隨機碼）
 
-EXPECTED_CHECKS=291   # 只證明「沒少跑案」，不證明案子有牙齒
+EXPECTED_CHECKS=296   # 只證明「沒少跑案」，不證明案子有牙齒
 total=$((pass+fail))
 if [ "$total" -ne "$EXPECTED_CHECKS" ]; then no "案數守衛" "實跑 ${total}，預期 ${EXPECTED_CHECKS}"; fi
 echo "exec-report.tests: pass=${pass} fail=${fail}"
