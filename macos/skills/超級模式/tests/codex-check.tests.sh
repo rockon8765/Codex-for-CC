@@ -175,6 +175,16 @@ $(awk 'BEGIN{ s="wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww"; while (length(out) <
   assert h1_huge_banner "exit 0" "$rc"
 }
 
+t_smoke_read_only() {  # smoke 一律唯讀沙箱：帶／不帶 --output-last-message 是兩條指令，各驗一次
+  for sup in 1 0; do
+    setup; tracef="$fake_home/trace"
+    run_check CODEX_STUB_SUPPORTS_LASTMSG="$sup" CODEX_STUB_TRACE="$tracef"
+    n="$(grep '^exec ' "$tracef" | grep -vc -- '--help')"
+    ro="$(grep '^exec ' "$tracef" | grep -v -- '--help' | grep -c '^exec --sandbox read-only ')"
+    if [ "$n" = "1" ] && [ "$ro" = "1" ]; then assert smoke_read_only "[lastmsg=$sup] 恰一次 smoke、帶 --sandbox read-only" 0
+    else assert smoke_read_only "[lastmsg=$sup] 恰一次 smoke、帶 --sandbox read-only（smoke ${n} 次、唯讀 ${ro} 次）" 1; fi
+  done
+}
 t_smoke_stderr_noise_no_crash() {  # smoke stderr 佈線：token 必須「跟在 transcript 後」出現（內層 2>&1 合流證據）。
   # Windows 版同名案測 EAP=Stop 不炸；POSIX 無該失敗模式，改測 mutation-effective 的順序斷言——
   # 拿掉 smoke 的內層 2>&1 時 stderr 會先漏到外層、順序反轉（Codex 反方檢核 2026-07-16 設計）。
@@ -543,7 +553,7 @@ t_s_diag_after_sentinel() {  # stderr 正常時：診斷照樣印出，而且排
   has_line 'unknown arg: --no-such-flag'; assert s_diag_order "stderr 正常時未知參數診斷仍印出" $?
 }
 
-all_tests="t_happy_path t_offline_unknown t_fake_pass_rejected t_ansi_stripped t_h1_leading_warning t_h1_warning_has_version t_h1_no_version t_h5_multiline t_h5_blank_second_line t_h5_junk t_h5_prerelease_current t_h3_npm_hang t_h3_partial_stdout_discarded t_h3_print_then_fail t_h4_empty_cache_miss t_h4_oldformat_cache_miss t_h4_truncated_line_miss t_h4_future_mtime_miss t_h4_newformat_cache_hit t_h2_exact_ok t_h2_not_ok_rejected t_h2_refusal_rejected t_h2_no_flag_when_unsupported t_h4_missing_latest_field t_h4_missing_verdict_field t_h2_large_help_keeps_lastmsg t_h1_huge_banner_no_crash t_smoke_stderr_noise_no_crash t_b_no_autocreate_then_update t_b_no_drift t_b_drift_warns_no_rewrite t_b_update_baseline t_b_empty_ambiguous_unknown t_b_query_fail_unknown_update_refused t_b_list_hang_times_out t_b_remote_list_fail_not_trusted t_b_unparseable_blocks_update t_b_corrupt_baseline t_b_flag_missing_no_cache t_b_near_flag_not_matched t_b_version_empty_no_cache_hit t_b_cache_version_mismatch_miss t_b_probe_stderr_immune t_b_boilerplate_zero_is_empty t_b_mcp_drift_and_fail t_b_mcp_all_unknown_unparseable t_b_marketplace_identity_drift t_b_hooks_unparseable t_b_hooks_carried t_b_hooks_carried_then_confirmed t_b_hooks_carry_refused t_b_flag_incompat_cache_not_trusted t_s_harness_breaks_stderr t_s_bad_arg t_s_refused t_s_no_baseline t_s_corrupt_baseline t_s_smoke_fail t_s_smoke_no_sentinel t_s_diag_after_sentinel"
+all_tests="t_happy_path t_offline_unknown t_fake_pass_rejected t_ansi_stripped t_h1_leading_warning t_h1_warning_has_version t_h1_no_version t_h5_multiline t_h5_blank_second_line t_h5_junk t_h5_prerelease_current t_h3_npm_hang t_h3_partial_stdout_discarded t_h3_print_then_fail t_h4_empty_cache_miss t_h4_oldformat_cache_miss t_h4_truncated_line_miss t_h4_future_mtime_miss t_h4_newformat_cache_hit t_h2_exact_ok t_h2_not_ok_rejected t_h2_refusal_rejected t_h2_no_flag_when_unsupported t_h4_missing_latest_field t_h4_missing_verdict_field t_h2_large_help_keeps_lastmsg t_h1_huge_banner_no_crash t_smoke_read_only t_smoke_stderr_noise_no_crash t_b_no_autocreate_then_update t_b_no_drift t_b_drift_warns_no_rewrite t_b_update_baseline t_b_empty_ambiguous_unknown t_b_query_fail_unknown_update_refused t_b_list_hang_times_out t_b_remote_list_fail_not_trusted t_b_unparseable_blocks_update t_b_corrupt_baseline t_b_flag_missing_no_cache t_b_near_flag_not_matched t_b_version_empty_no_cache_hit t_b_cache_version_mismatch_miss t_b_probe_stderr_immune t_b_boilerplate_zero_is_empty t_b_mcp_drift_and_fail t_b_mcp_all_unknown_unparseable t_b_marketplace_identity_drift t_b_hooks_unparseable t_b_hooks_carried t_b_hooks_carried_then_confirmed t_b_hooks_carry_refused t_b_flag_incompat_cache_not_trusted t_s_harness_breaks_stderr t_s_bad_arg t_s_refused t_s_no_baseline t_s_corrupt_baseline t_s_smoke_fail t_s_smoke_no_sentinel t_s_diag_after_sentinel"
 # 清單自檢（2026-10-18，CODEX-CHECK-SH-STDERR 實作時抓到）：清單裡兩個名字黏在一起時（少一個空白），
 # 那一項只會印「command not found」、不計入 TOTAL，兩個既有測試就被靜默跳過。
 # 規則：清單裡每個名字都必須是已定義的函式，每個已定義的 t_* 函式也都必須在清單裡；不一致就停（exit 2）。

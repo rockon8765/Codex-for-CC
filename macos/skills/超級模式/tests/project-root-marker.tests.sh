@@ -8,6 +8,10 @@
 #   - 成功摘要尾端印 cwd（實體絕對路徑）、預期的指示根、override yes/no。
 #   - 指示根 = cwd 往上最近的標記目錄（.git 檔或目錄也算）；都沒有 ⇒ none (cwd only)。
 #   - -d 不存在時偵測不得讓 set -e 中止（行為交給 codex 自己報錯，與改動前相同）。
+#   - 沒開選用功能時，傳給 codex 的 argv 逐一相符：沙箱、審核者、記憶隔離、-C、最終回覆檔都不得漂移（2026-12-25）。
+#     -s 只多一組 --output-schema <絕對路徑>。
+#   - codex 的 stdin 逐位元組等於簡報（exec 前面多一段自動附上的 worker 規則，內容由 exec-report.tests.sh 守）；
+#     逐字稿含 codex 的 stdout 與 stderr（2026-12-25）。
 #
 # ⚠️ 本檔只驗 wrapper 的 argv 與摘要，**不證明** codex 真的載入了 AGENTS.md。
 #    那要用非 ephemeral 的真 codex 探測，看 ~/.codex/sessions 的 rollout 初始 user 訊息。
@@ -60,7 +64,15 @@ while :; do
 done
 
 mkdir -p "$root/stub" "$root/home/.claude"
-printf '測試用簡報\n' > "$root/brief.md"
+logs="$root/home/.claude/super-mode-logs"
+# 簡報刻意含引號、反引號、$、反斜線、% 與多行：經 shell 展開或 word-split 就會走樣。
+cat > "$root/brief.md" <<'BRIEF'
+測試用簡報 "雙引號" '單引號' `反引號` $HOME \n 100% ; | &
+  第二行（開頭有空白）
+BRIEF
+printf '%s' "$(cat "$root/brief.md")" > "$root/brief.want"   # 腳本以 $(cat) 讀簡報，結尾換行會去掉
+cp "$root/brief.want" "$root/stdin.want.consult"
+printf '%s\n\n---\n\n%s' "$(cat "$(dirname "$EXEC_SUT")/../references/worker-rules.md")" "$(cat "$root/brief.md")" > "$root/stdin.want.exec"
 # stub codex：argv 一行一個寫進 FAKE_ARGV，stdout 給一段非空答案（consult -n 只要求非空）。
 # exec 另外要求本次最終回覆有內容（2026-11-18）→ 有 --output-last-message 就寫一行進去。
 cat > "$root/stub/codex" <<'STUB'
@@ -72,8 +84,9 @@ for a in "$@"; do
   if [ "$prev" = "--output-last-message" ]; then echo "stub last message" > "$a"; fi
   prev="$a"
 done
-cat > /dev/null
+cat > "$FAKE_STDIN"
 echo "stub answer: 就緒"
+echo "stub stderr: 雜訊" >&2
 exit 0
 STUB
 chmod +x "$root/stub/codex"
@@ -103,14 +116,15 @@ pair_count() {
 }
 count_line() { grep -cFx -- "$1" "$root/argv" || true; }
 
-run() { # run exec|consult <dir> [cwd]
-  : > "$root/argv"
+run() { # run exec|consult <dir> [cwd]；RUN_SCHEMA=<檔> ⇒ 多帶 -s
+  : > "$root/argv"; : > "$root/stdin"
+  if safe_root; then rm -rf "$logs"; fi
   case "$1" in
     exec)    set -- "$EXEC_SUT"    "$2" "${3:-$root}" "${EXEC_FLAG--q}" ;;   # EXEC_FLAG= ⇒ 非 quiet 分支
     consult) set -- "$CONSULT_SUT" "$2" "${3:-$root}" -n ;;
   esac
-  ( cd "$3" && FAKE_ARGV="$root/argv" HOME="$root/home" PATH="$root/stub:$PATH" \
-      "$SUT_BASH" "$1" -d "$2" -f "$root/brief.md" ${4:+"$4"} ) > "$root/o.txt" 2> "$root/e.txt"
+  ( cd "$3" && FAKE_ARGV="$root/argv" FAKE_STDIN="$root/stdin" HOME="$root/home" PATH="$root/stub:$PATH" \
+      "$SUT_BASH" "$1" -d "$2" -f "$root/brief.md" ${4:+"$4"} ${RUN_SCHEMA:+-s "$RUN_SCHEMA"} ) > "$root/o.txt" 2> "$root/e.txt"
   RC=$?
   OUT="$(cat "$root/o.txt")"; ERR="$(cat "$root/e.txt")"
 }
@@ -173,7 +187,38 @@ chk "G2 非 quiet 分支帶 approvals_reviewer=user" "$(pair_count -c approvals_
 run consult "$root/plain/sub"
 chk "G3 諮詢帶 approvals_reviewer=user"          "$(pair_count -c approvals_reviewer=user)" "1"
 
-EXPECTED_CHECKS=53   # 只證明「沒少跑案」，不證明案子有牙齒
+# want_argv exec|consult <-C 的值> [標記覆寫 yes|no] [schema 絕對路徑]：期望的整條 argv，一行一個。
+want_argv() {
+  case "$1" in
+    exec)    printf '%s\n' exec --sandbox workspace-write --disable remote_plugin --skip-git-repo-check ;;
+    consult) printf '%s\n' exec --sandbox read-only --ephemeral --skip-git-repo-check ;;
+  esac
+  printf '%s\n' -c approvals_reviewer=user -c memories.use_memories=false -c memories.generate_memories=false
+  if [ "${3:-no}" = "yes" ]; then printf '%s\n' -c "$MARKERS"; fi
+  printf '%s\n' -C "$2"
+  if [ -n "${4:-}" ]; then printf '%s\n' --output-schema "$4"; fi
+  if [ "$1" = "exec" ]; then printf '%s\n' --output-last-message '<LAST>'; fi
+}
+# 本次專屬檔名每次不同：格式與目錄都對才換成 <LAST>，換不掉就會比對失敗。
+got_argv() { sed -E "s|^${logs}/codex_exec_[0-9]{8}_[0-9]{6}_[0-9a-f]{6}_last\.txt\$|<LAST>|" "$root/argv"; }
+transcript() { cat "$logs"/codex_"$1"_*[0-9a-f].txt 2>/dev/null; }
+
+printf '{"type":"object"}\n' > "$P/sub/schema.json"
+for how in "exec quiet" "exec loud" "consult"; do
+  mode="${how% *}"; flag="-q"; if [ "$how" = "exec loud" ]; then flag=""; fi
+  echo "§H 整條 argv、stdin、逐字稿：${how}"
+  EXEC_FLAG="$flag" run "$mode" "$root/plain/sub"
+  chk  "H1[${how}] argv 逐一相符（無標記）"    "$(got_argv)" "$(want_argv "$mode" "$root/plain/sub")"
+  chk  "H2[${how}] stdin 逐位元組相符"         "$(cmp "$root/stdin" "$root/stdin.want.$mode" 2>&1 && echo same)" "same"
+  T="$(transcript "$mode")"
+  chkm "H3[${how}] 逐字稿含 codex stdout"     "${T%%===== STDERR =====*}" "stub answer: 就緒" 1
+  chkm "H4[${how}] 逐字稿的 STDERR 段含 codex stderr" "${T#*===== STDERR =====}" "stub stderr: 雜訊" 1
+  EXEC_FLAG="$flag" RUN_SCHEMA="schema.json" run "$mode" "$P" "$P/sub"
+  chk  "H5[${how}] argv 逐一相符（標記＋-s，相對 schema 轉絕對路徑）" \
+       "$(got_argv)" "$(want_argv "$mode" "$P" yes "$P/sub/schema.json")"
+done
+
+EXPECTED_CHECKS=68   # 53 ＋ H 的 5×3；只證明「沒少跑案」，不證明案子有牙齒
 total=$((pass+fail))
 if [ "$total" -ne "$EXPECTED_CHECKS" ]; then
   fail=$((fail+1)); failed="$failed
