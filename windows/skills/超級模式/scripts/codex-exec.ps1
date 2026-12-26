@@ -355,9 +355,12 @@ function Compare-DirState($b, $a) {
       $lines.Add('修改  ' + $k + $(if ($known -and $b.Mode -eq 'git') { '（派工前就有未提交的變更' + $(if ($unindexed) { '；這次另外移出 git 索引' } else { '' }) + '）' } else { '' }))
     }
   }
+  $movedAway = @($a.Files.Values | Where-Object { $_.Code -match 'R' -and $_.From } | ForEach-Object { $_.From })
   foreach ($k in $b.Files.Keys) {
     if ($a.Files.ContainsKey($k)) { continue }
     $there = [System.IO.File]::Exists([System.IO.Path]::Combine($b.Root, $k.Replace('/', '\')))
+    # 上面已列成更名的來源，或派工前更名過、這次又改名的中間檔名：不另外算成刪除。
+    if (-not $there -and ($movedAway -ccontains $k -or ($b.Files[$k].From -and $movedAway -ccontains $b.Files[$k].From))) { continue }
     if (-not $there -and ($b.Mode -eq 'files' -or $b.Files[$k].Code -eq '??' -or $b.Files[$k].Len -ge 0)) { $n.Del++; $lines.Add('刪除  ' + $k) }
     elseif ($b.Mode -eq 'git') { $n.Other++; $lines.Add('不再是未提交變更（改回 HEAD 或已 commit）  ' + $k) }
     else { $n.Other++; $lines.Add('結果不明（收工後沒掃到）  ' + $k) }

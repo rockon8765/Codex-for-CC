@@ -268,6 +268,12 @@ fs.writeFileSync('中文 檔.txt', 'x\n'); fs.unlinkSync('untracked.txt'); fs.mk
   Check "B25 派工前已更名、worker 用 git rm 刪掉 ⇒ 刪的是新檔名，不是舊檔名" ((Test-Line $r.Out '  刪除  moved.txt') -and (Test-Has $r.Out '新增 0、修改 0、刪除 1') -and ($r.Out -notmatch ' a\.txt')) $r.Ctx
   $r = Invoke-Sut @{ Dir = (New-Renamed "ren6"); Worker = "$gitIn g('rm','-q','--cached','moved.txt');" }
   Check "B26 派工前已更名、worker 只移出索引 ⇒ 不說成修改或刪除" ((Test-Line $r.Out '  只有 git 狀態改變（R  → ??）  moved.txt') -and (Test-Has $r.Out '新增 0、修改 0、刪除 0、其他 1')) $r.Ctx
+  $r = Invoke-Sut @{ Dir = (New-Renamed "ren7"); Worker = "$gitIn g('mv','moved.txt','other.txt');" }
+  Check "B27 派工前已更名、worker 又改一次名 ⇒ 只算更名，不另外算刪除" ((Test-Line $r.Out '  更名或複製  a.txt → other.txt') -and (Test-Has $r.Out '新增 0、修改 0、刪除 0、其他 1')) $r.Ctx
+  $dM = New-Dir "ren8"; Write-Utf8 (Join-Path $dM "a.txt") "one`n"
+  Invoke-Git $dM init -q; Invoke-Git $dM add -A; Invoke-Git $dM commit -q -m init; Write-Utf8 (Join-Path $dM "a.txt") "one`nmine`n"
+  $r = Invoke-Sut @{ Dir = $dM; Worker = "$gitIn g('mv','a.txt','b.txt');" }
+  Check "B28 派工前有未提交修改、worker 更名 ⇒ 只算更名，不另外算刪除" ((Test-Line $r.Out '  更名或複製  a.txt → b.txt') -and (Test-Has $r.Out '新增 0、修改 0、刪除 0、其他 1')) $r.Ctx
 
   # 只移出索引：status 對同一個檔列兩筆（D 與 ??），檔案還在。被忽略的檔只有 D 那一筆。
   $dX = New-Dir "uncache"; foreach ($f in @('a.txt', 'b.txt', 'c.log')) { Write-Utf8 (Join-Path $dX $f) "one`n" }
@@ -554,7 +560,7 @@ fs.writeFileSync('.gitattributes', '* filter=\n');
   foreach ($h in $hits) { Stop-Process -Id $h.ProcessId -Force -ErrorAction SilentlyContinue }   # 都是本測試啟動的 stub（檔名含本次隨機碼）
 
   # 案數守衛：只證明沒少跑案。
-  $expected = 105
+  $expected = 107
   $ran = $script:pass + $script:fail
   Check "案數守衛：實跑 $expected 案" ($ran -eq $expected) ("實跑=" + $ran)
 }
