@@ -132,7 +132,7 @@ SKILL.md 的 §2 / §3 / §3.5 / §5、收尾與失敗處理的詳細範本與�
    - 沒看到 `.git` 不代表沒換：把 `HEAD`、`objects`、`refs`、`config` 直接放在目錄裡，git 就會當成 repo。
    - 摘要只比同一次派工的前後，沒有這個警告不代表沒換過。無基準、派工失敗、中途中止，或要再派工到同一個目錄時，先重跑第 1 步的指令來比。
 5. **仍然擋不住的**：
-   - 根目錄自己的 git 設定引用工作樹裡的檔或腳本時（例如 `include.path`，或 filter 的指令是 repo 裡的腳本），上面的旗標關不掉 filter。第一次派工前用 `git -C <根> config --list --show-origin --name-only` 看一次（只列名稱，免得把權杖印進對話）；有 `include.path` 或 filter 時，再用 `git -C <根> config --get-all <名稱>` 看值（`--get` 只會顯示最後一個）。指向工作樹裡的檔或腳本，就不跑 git，直接開檔核對。
+   - 根目錄自己的 git 設定引用工作樹裡的檔或腳本時（例如 `include.path`、`includeIf`，或 filter 的指令是 repo 裡的腳本），上面的旗標關不掉 filter。第一次派工前用 `git -C <根> config --list --show-origin --name-only` 看一次（只列名稱，免得把權杖印進對話）；有 `include.path`、`includeif.<條件>.path` 或 filter 時，再用 `git -C <根> config --get-all <名稱>` 看值（`--get` 只會顯示最後一個）。指向工作樹裡的檔或腳本（相對路徑從那個設定檔所在的目錄算起），就不跑 git，直接開檔核對；條件目前不成立或檔案還不存在也一樣，因為 worker 可以之後才建那個檔。
    - 驗收測試、建置與 commit hook 本來就會執行工作樹裡的程式，看完變更再跑。上面的旗標只用在審查；使用者授權的 commit 照常跑，不停用 hook。
    - IDE、桌面 app 與 shell 提示字元會自己在目錄裡跑 git，這裡管不到。
 
