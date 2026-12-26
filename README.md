@@ -54,7 +54,6 @@
   - **非 git 目錄的比對**：macOS 比大小、mtime、ctime，不算雜湊，上限 100 萬個項目、走訪 60 秒（30 萬檔實測，本機目錄每次 2 到 8 秒、雲端同步目錄 12 到 13 秒）；只碰過時間的檔也會列成修改，只有 ctime 變的另外計數。Windows 對小檔另算雜湊，上限 20,000 個檔、列檔 20 秒。清單的保存也不同：Windows 寫進逐字稿的 `BASELINE` 段；macOS 只留在逐字稿目錄的 `.base` 檔，正常收尾就刪，腳本中途被殺時可以拿來補做比對。
   - **git 目錄裡派工前就有未提交變更的檔**：macOS 只比大小與時間，Windows 另比雜湊。
   - **`-d`／`-Dir` 是家目錄或它的上層**：macOS 不做基準（印「無基準」），git 頂層是家目錄時也改用檔案清單、只看 `-d` 底下；Windows 只擋磁碟根。
-  - **派工前後的 `git status`**：它在沙箱外執行，而 git 設定可能是 worker 寫的。兩平台都不進 submodule，工作目錄的 git 目錄在派工期間換掉就不跑。macOS 另外停用 filter、不自動抓缺少的物件，代價是 Git LFS 這類檔只要大小或時間變過，就可能列成修改。Windows 沒有這兩道：worker 在**上一次**派工留在 `-Dir` 子目錄的 `.git`，這次派工前的比對會照它的設定執行 filter，所以看到「git 目錄換了」時，先處理那個 `.git` 再派工。
   - **報告檔**：macOS 帶 `-o` 時另寫 `<-o>.report.txt`，開始就寫「尚未收尾」，收尾換成摘要；Windows 的摘要只在 stdout／stderr。
   - **重派條件**：macOS 的腳本每次收工都印；Windows 只寫在 `orchestration.md`。
   - **worker 規則**：macOS 版多一條沙箱限制（見「已知的坑」）。
@@ -124,7 +123,7 @@ UltraCode 換「品質」（多花 Claude）、超級模式換「省 Claude 額�
 2. **Spec-first** — 沒有講好的 spec/plan md 就不動手實作。
 3. **動手前先諮詢** — 把簡報寫進 scratchpad，跑 `codex-consult.sh`；成功後會寫入 `~/.claude/.super-mode-consult-ok`，解鎖被 gate 攔的動作 20 分鐘。
 4. **派工** — 寫一份自足的任務簡報，在背景跑 `codex-exec.sh -q`；由 Codex 寫程式。
-5. **審查** — Claude 審 `_last.txt`、`git status`（含未追蹤與已 staged 的檔）與完整變更；不合格就退回重派。
+5. **審查** — Claude 審 `_last.txt`、`git status`（含未追蹤與已 staged 的檔）與完整變更；不合格就退回重派。git 要從派工前記下的根目錄帶固定旗標跑，見 `orchestration.md` §3「審查時怎麼跑 git」。
 6. **里程碑回寫** — 勾掉 spec md 的項目，然後 commit（commit 會把憑證降到剩 3 分鐘，逼下一個里程碑重新諮詢）。
 7. **關閉** — `super-mode.sh off`：清掉旗標與憑證，並清理舊逐字稿（範圍見「[功能差距](#功能差距各平台實作狀態)」）。⚠️ **跑 off 前先把要留的逐字稿／驗收證據移出 `super-mode-logs/` 頂層。** 沒有東西會自動清理：日常「討論夥伴」諮詢從不開關超級模式，`~/.claude/super-mode-logs/` 會一直累積，要另外跑 `super-mode.sh cleanup`（Windows：`super-mode.ps1 -Cleanup`）——範圍與 `off` 相同、不碰旗標與憑證，加 `--dry-run`（Windows：`-DryRun`）只預覽。不要為了清檔去跑 `off`，它會清掉全機共用的旗標與憑證。
 

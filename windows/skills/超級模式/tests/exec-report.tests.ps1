@@ -5,7 +5,8 @@
 #     worker 說沒完成也不改退出碼；worker 的話每行有「  | 」前綴，冒充不了腳本自己的行。
 #   - 基準在呼叫 codex **之前**就寫進逐字稿（stub 在執行當下把逐字稿複製一份出來比對；另有強殺案）。
 #   - git 目錄：HEAD＋status，派工前就髒的檔再被改也要看得到；不得寫進 .git。非 git：檔案清單。
-#   - 收工後的 git 指令在沙箱外跑：不得執行 worker 埋在 submodule 或新 git 目錄裡的 filter。submodule 一律列進沒比對到。
+#   - 派工前後的 git 指令在沙箱外跑：不得執行 worker 埋在 repo 設定裡的指令，包括上一次派工留下的。submodule 一律列進沒比對到。
+#   - 文件（orchestration「審查時怎麼跑 git」）給主線用的指令也不得執行它們；指令直接從文件抽出來測。
 #   - 超出上限、忽略的檔、連結、只比大小時間的檔都要明說沒比對到。基準失敗只印「無基準」，不改退出碼。
 #   - worker 規則自動接在簡報前面，可關；規則檔不存在時警告並照原簡報派工。
 #   - -SingleAgent 才傳 --no-subagents；CLI 不支援時不得派工。
@@ -108,14 +109,14 @@ if ($env:XR_BADTEMP) { $env:TEMP = $env:XR_BADTEMP; $env:TMP = $env:XR_BADTEMP }
 exit $LASTEXITCODE
 '@, (New-Object System.Text.UTF8Encoding $true))
 
-# 受測腳本的改版副本：$limit 換掉檔數上限；$from／$to 換掉一段原文（要剛好出現一次）；沒有 $withRules 時旁邊不放規則檔。
-function New-SutCopy([string]$name, [int]$limit, [bool]$withRules, [string]$from = '', [string]$to = '') {
+# 受測腳本的改版副本：$limit 換掉檔數上限；$from／$to 逐一換掉原文（每段要剛好出現一次）；沒有 $withRules 時旁邊不放規則檔。
+function New-SutCopy([string]$name, [int]$limit, [bool]$withRules, [string[]]$from = @(), [string[]]$to = @()) {
   $dir = Join-Path $root $name
   $src = [System.IO.File]::ReadAllText($ExecSut, $utf8)
-  if ($limit) { $from = '$BASE_MAX_FILES = 20000'; $to = '$BASE_MAX_FILES = ' + $limit }
-  if ($from) {
-    if (($src.Length - $src.Replace($from, '').Length) -ne $from.Length) { throw "改不到這段原文：$from" }
-    $src = $src.Replace($from, $to)
+  if ($limit) { $from = @('$BASE_MAX_FILES = 20000'); $to = @('$BASE_MAX_FILES = ' + $limit) }
+  for ($i = 0; $i -lt $from.Count; $i++) {
+    if (($src.Length - $src.Replace($from[$i], '').Length) -ne $from[$i].Length) { throw ('改不到這段原文：' + $from[$i]) }
+    $src = $src.Replace($from[$i], $to[$i])
   }
   New-Item -ItemType Directory -Path (Join-Path $dir "scripts") -Force | Out-Null
   [System.IO.File]::WriteAllText((Join-Path $dir "scripts\codex-exec.ps1"), $src.TrimStart([char]0xFEFF), (New-Object System.Text.UTF8Encoding $true))
@@ -243,7 +244,7 @@ fs.writeFileSync('中文 檔.txt', 'x\n'); fs.unlinkSync('untracked.txt'); fs.mk
   Check "B12 更名列出來源" (Test-Line $r.Out '  更名或複製  a.txt → moved.txt') $r.Ctx
   Check "B13 內容沒變、只被 git add ⇒ 不說成修改" ((Test-Line $r.Out '  只有 git 狀態改變（ M → M ）  same.txt') -and (Test-Has $r.Out '新增 0、修改 0、刪除 0、其他 2')) $r.Ctx
 
-  Write-Output "§S 收工後的 git 在沙箱外跑，不得執行 worker 埋的指令"
+  Write-Output "§S 派工前後的 git 在沙箱外跑，不得執行 worker 埋的指令"
   # 陷阱：worker 在自己建的 repo 裡設 filter.evil.clean，配上 .gitattributes 與改過的檔；在那個 repo 跑 git status 就會執行它。
   # 改過的檔要大小相同、時間不同：較舊的 git 遇到大小不同就直接判定有改，不讀內容、不跑 filter（2.54.0 本機實測，2.56.1.windows.2 的 CI 結果相符；2.98.0 兩種都會跑）。
   # 每個「不執行」都配一條對照：同一個陷阱，換成拿掉那道防護的腳本副本，標記檔要出現。沒有對照，陷阱失效時也會是綠的。
@@ -289,9 +290,137 @@ fs.writeFileSync('.gitattributes', '* filter=evil\n'); fs.writeFileSync('s.txt',
   $r = Invoke-Sut @{ Dir = $dW; Worker = $evil }
   Check "S6 -Dir 子目錄裡被 git init ⇒ 不執行，退出碼不變" (-not (Test-Pwned) -and $r.Code -eq 0 -and $r.Ran -eq 1) $r.Ctx
   Check "S7 說明比對失敗的原因" (Test-Has $r.Out '檔案變動：收工後比對失敗（工作目錄的 git 目錄換了') $r.Ctx
-  $noDirCheck = New-SutCopy "sut-nodircheck" 0 $true 'if (-not [string]::Equals((Get-GitDirPath $before.Git $cwd), $before.GitDir, [StringComparison]::Ordinal)) {' 'if ($false) {'
-  $r = Invoke-Sut @{ Dir = (New-Outer "outer2"); Sut = $noDirCheck; Worker = $evil }
-  Check "S8 對照：拿掉 git 目錄的檢查，S6 的陷阱就會執行" ((Test-Pwned) -and $r.Code -eq 0 -and $r.Ran -eq 1) $r.Ctx
+  $dirCheck = 'if (-not [string]::Equals((Get-GitDirPath $before.Git $cwd), $before.GitDir, [StringComparison]::Ordinal)) {'
+  $filterOff = ' (Get-FilterOffEnv $git $cwd)'
+  $bare = New-SutCopy "sut-bare" 0 $true @($dirCheck, $filterOff) @('if ($false) {', '')
+  $r = Invoke-Sut @{ Dir = (New-Outer "outer2"); Sut = $bare; Worker = $evil }
+  Check "S8 對照：拿掉 git 目錄的檢查與停用 filter，S6 的陷阱就會執行" ((Test-Pwned) -and $r.Code -eq 0 -and $r.Ran -eq 1) $r.Ctx
+
+  # 再次派工到同一個目錄：派工前的基準會把上次 worker 留下的 repo 當成原本的 git 目錄，git 目錄的檢查幫不上忙。
+  $noFilterOff = New-SutCopy "sut-nofilteroff" 0 $true $filterOff ''
+  $r = Invoke-Sut @{ Dir = $dW }
+  Check "S9 下次派工前記基準時也不執行" (-not (Test-Pwned) -and $r.Code -eq 0 -and $r.Ran -eq 1) $r.Ctx
+  Check "S10 停用 filter 之後照樣用 git 比對" (Test-Has $r.Out '檔案變動（git status 派工前後比對') $r.Ctx
+  $r = Invoke-Sut @{ Dir = $dW; Sut = $noFilterOff }
+  Check "S11 對照：沒停用 filter，S9 的陷阱就會執行" ((Test-Pwned) -and $r.Code -eq 0 -and $r.Ran -eq 1) $r.Ctx
+
+  $dF = New-Outer "fsmon"
+  $null = Invoke-Sut @{ Dir = $dF; Worker = ($evil + @'
+
+g('config', 'filter.evil.required', 'true'); g('config', 'core.fsmonitor', 'echo x > "$XR_PWNED"; false');
+'@) }
+  $null = Test-Pwned
+  $r = Invoke-Sut @{ Dir = $dF }
+  Check "S12 上次留下 fsmonitor 與 required 的 filter ⇒ 不執行，照樣用 git 比對" (-not (Test-Pwned) -and $r.Code -eq 0 -and (Test-Has $r.Out '檔案變動（git status 派工前後比對')) $r.Ctx
+  $r = Invoke-Sut @{ Dir = $dF; Sut = (New-SutCopy "sut-fsmon" 0 $true '-c core.fsmonitor=false ' '') }
+  Check "S13 對照：沒關 fsmonitor，S12 的陷阱就會執行" ((Test-Pwned) -and $r.Code -eq 0 -and $r.Ran -eq 1) $r.Ctx
+
+  # 不需要 .git：把 repo 的內容直接攤在工作目錄裡，git 一樣會認。
+  $flat = $evil + @'
+
+for (const f of fs.readdirSync('.git')) fs.renameSync('.git/' + f, f);
+fs.rmdirSync('.git');
+g('config', '-f', 'config', 'core.bare', 'false'); g('config', '-f', 'config', 'core.worktree', process.cwd().replace(/\\/g, '/'));
+'@
+  $dFl = New-Outer "flatrepo"
+  $r = Invoke-Sut @{ Dir = $dFl; Worker = $flat }
+  Check "S14 沒有 .git 的 repo ⇒ 不執行，也看得出 git 目錄換了" (-not (Test-Pwned) -and $r.Code -eq 0 -and (Test-Has $r.Out '收工後比對失敗（工作目錄的 git 目錄換了')) $r.Ctx
+  $r = Invoke-Sut @{ Dir = $dFl }
+  Check "S15 下次派工也不執行" (-not (Test-Pwned) -and $r.Code -eq 0 -and $r.Ran -eq 1) $r.Ctx
+  $r = Invoke-Sut @{ Dir = $dFl; Sut = $noFilterOff }
+  Check "S16 對照：沒停用 filter，S15 的陷阱就會執行" ((Test-Pwned) -and $r.Code -eq 0 -and $r.Ran -eq 1) $r.Ctx
+
+  # git 目錄沒換，但使用者的設定本來就引用工作樹裡的檔：同一次派工就會中招。
+  $evilInc = @'
+fs.writeFileSync('inc.cfg', '[filter "evil"]\n\tclean = "echo x > \\"$XR_PWNED\\"; cat"\n');
+fs.writeFileSync('.gitattributes', '* filter=evil\n'); fs.writeFileSync('s.txt', 'x\n'); fs.utimesSync('s.txt', new Date(2001, 1, 1), new Date(2001, 1, 1));
+'@
+  function New-Including([string]$name) {
+    $d = New-Dir $name; Write-Utf8 (Join-Path $d "s.txt") "s`n"
+    Invoke-Git $d init -q; Invoke-Git $d add -A; Invoke-Git $d commit -q -m init; Invoke-Git $d config include.path ../inc.cfg
+    return $d
+  }
+  $r = Invoke-Sut @{ Dir = (New-Including "inc1"); Worker = $evilInc }
+  Check "S17 使用者設定引用的檔被改 ⇒ 不執行，改過的檔照列" (-not (Test-Pwned) -and $r.Code -eq 0 -and (Test-Line $r.Out '  修改  s.txt')) $r.Ctx
+  $r = Invoke-Sut @{ Dir = (New-Including "inc2"); Sut = $noFilterOff; Worker = $evilInc }
+  Check "S18 對照：沒停用 filter，S17 的陷阱就會執行" ((Test-Pwned) -and $r.Code -eq 0 -and $r.Ran -eq 1) $r.Ctx
+
+  # filter 名稱不是合法的 UTF-8：讀進來會變成替代字元，用它蓋不到原本的設定。要整個不用 git，不能當成已經停用。
+  $dU = New-Outer "badname"
+  $null = Invoke-Sut @{ Dir = $dU; Worker = ($evil + @'
+
+const bytes = (s) => Buffer.from(s.replace('@', '\xff'), 'latin1');
+fs.appendFileSync('.git/config', bytes('[filter "e@l"]\n\tclean = "echo x > \\"$XR_PWNED\\"; cat"\n'));
+fs.writeFileSync('.gitattributes', bytes('* filter=e@l\n'));
+'@) }
+  $null = Test-Pwned
+  $r = Invoke-Sut @{ Dir = $dU }
+  Check "S19 filter 名稱讀不出來 ⇒ 不執行，改用檔案清單" (-not (Test-Pwned) -and $r.Code -eq 0 -and (Test-Has $r.Out '檔案變動（git 用不了，檔案清單派工前後比對）')) $r.Ctx
+  $r = Invoke-Sut @{ Dir = $dU; Sut = (New-SutCopy "sut-badname" 0 $true 'if ($k.Contains([string][char]0xFFFD))' 'if ($false)') }
+  Check "S20 對照：不檢查名稱，S19 的陷阱就會執行" ((Test-Pwned) -and $r.Code -eq 0 -and $r.Ran -eq 1) $r.Ctx
+
+  # 部分複製：物件不在本機時 git 會自動去抓，抓的指令也來自 repo 設定。
+  $dL = New-Dir "lazy"; Write-Utf8 (Join-Path $dL "a.txt") "one`n"
+  Invoke-Git $dL init -q; Invoke-Git $dL add -A; Invoke-Git $dL commit -q -m init
+  $tree = [string](& $gitCmd.Source -C $dL rev-parse 'HEAD^{tree}')
+  foreach ($kv in @(@('core.repositoryformatversion', '1'), @('extensions.partialClone', 'origin'), @('remote.origin.promisor', 'true'), @('remote.origin.url', 'ssh://example.invalid/x'))) { Invoke-Git $dL config $kv[0] $kv[1] }
+  [System.IO.File]::AppendAllText((Join-Path $dL ".git\config"), "[core]`n`tsshCommand = `"echo x > \`"`$XR_PWNED\`"; false`"`n", $utf8)
+  Remove-Item -LiteralPath (Join-Path $dL (".git\objects\" + $tree.Substring(0, 2) + "\" + $tree.Substring(2))) -Force
+  $r = Invoke-Sut @{ Dir = $dL }
+  Check "S21 缺物件時不自動去抓" (-not (Test-Pwned) -and $r.Code -eq 0 -and $r.Ran -eq 1) $r.Ctx
+  $r = Invoke-Sut @{ Dir = $dL; Sut = (New-SutCopy "sut-lazy" 0 $true "GIT_NO_LAZY_FETCH = '1'" "XR_NOTHING = '1'") }
+  Check "S22 對照：沒設 GIT_NO_LAZY_FETCH，S21 的陷阱就會執行" ((Test-Pwned) -and $r.Code -eq 0 -and $r.Ran -eq 1) $r.Ctx
+
+  $dV = New-Including "userenv"; Invoke-Git $dV config filter.evil.clean cat
+  $ignore = Join-Path $root "myignore"; Write-Utf8 $ignore "foo.txt`n"
+  $env:GIT_CONFIG_COUNT = '1'; $env:GIT_CONFIG_KEY_0 = 'core.excludesFile'; $env:GIT_CONFIG_VALUE_0 = $ignore.Replace('\', '/')
+  try { $r = Invoke-Sut @{ Dir = $dV; Worker = "fs.writeFileSync('foo.txt','1'); fs.writeFileSync('bar.txt','1');" } }
+  finally { Remove-Item -LiteralPath Env:GIT_CONFIG_COUNT, Env:GIT_CONFIG_KEY_0, Env:GIT_CONFIG_VALUE_0 -ErrorAction SilentlyContinue }
+  Check "S23 使用者環境的 GIT_CONFIG_* 不被蓋掉" ((Test-Line $r.Out '  新增  bar.txt') -and -not (Test-Has $r.Out 'foo.txt')) $r.Ctx
+
+  # 名稱是空字串的 filter：git 列成「filter..clean」，照樣會執行，篩選時不能漏掉。
+  $dE = New-Outer "emptyname"
+  $null = Invoke-Sut @{ Dir = $dE; Worker = ($evil + @'
+
+fs.appendFileSync('.git/config', '[filter ""]\n\tclean = "echo x > \\"$XR_PWNED\\"; cat"\n');
+fs.writeFileSync('.gitattributes', '* filter=\n');
+'@) }
+  $null = Test-Pwned
+  $r = Invoke-Sut @{ Dir = $dE }
+  Check "S24 名稱是空字串的 filter ⇒ 不執行，照樣用 git 比對" (-not (Test-Pwned) -and $r.Code -eq 0 -and (Test-Has $r.Out '檔案變動（git status 派工前後比對')) $r.Ctx
+  $r = Invoke-Sut @{ Dir = $dE; Sut = (New-SutCopy "sut-emptyname" 0 $true '^filter\..*\.(' '^filter\..+\.(') }
+  Check "S25 對照：篩選時漏掉空名稱，S24 的陷阱就會執行" ((Test-Pwned) -and $r.Code -eq 0 -and $r.Ran -eq 1) $r.Ctx
+
+  Write-Output "§R 文件裡的審查指令不得執行 worker 埋的指令"
+  # 指令直接從文件抽出來跑。每個情境先跑不帶旗標的 git status，證明陷阱是活的。
+  $doc = Read-Text (Join-Path $here "..\references\orchestration.md")
+  $cmds = @([regex]::Matches($doc, '(?m)^ *git -C <根> (.+?)\r?$') | ForEach-Object { $_.Groups[1].Value })
+  Check "R0 文件裡剛好有 status 與 diff 兩條" ($cmds.Count -eq 2 -and $cmds[0] -match '=false status ' -and $cmds[1] -match '=false diff ') ($cmds -join ' // ')
+  $script:tick = 0
+  # git status 會更新 index，每次都要換一個新的時間才會再去看那個檔。
+  function Invoke-Review([string]$dir, [string]$bait, [string[]]$gitArgs) {
+    $script:tick++; [System.IO.File]::SetLastWriteTimeUtc($bait, (New-Object System.DateTime 2001, 1, 1).AddMinutes($script:tick))
+    $null = & $gitCmd.Source -C $dir @gitArgs 2>&1
+    return ([string]$LASTEXITCODE + ' ' + $(if (Test-Pwned) { 'PWNED' } else { 'safe' }))
+  }
+  $dR = New-Super "reviewsub"
+  Write-Utf8 $worker ("const fs=require('fs');`n" + $evilSub)
+  Push-Location -LiteralPath $dR
+  try { $null = & $nodeCmd.Source $worker 2>&1; if ($LASTEXITCODE -ne 0) { throw '埋不進陷阱' } } finally { Pop-Location }
+  $dH = New-Dir "reviewhook"; Write-Utf8 (Join-Path $dH "s.txt") "s`n"
+  Invoke-Git $dH init -q; Invoke-Git $dH add -A; Invoke-Git $dH commit -q -m init; Invoke-Git $dH config core.hooksPath .husky
+  Write-Utf8 (Join-Path $dH ".husky\post-index-change") "#!/bin/sh`necho x > `"`$XR_PWNED`"`n"
+  $null = Test-Pwned
+  foreach ($c in @(@('submodule 的 .git 被換掉', $dR, (Join-Path $dR "sub\s.txt")), @('hooksPath 指到工作樹裡', $dH, (Join-Path $dH "s.txt")))) {
+    Check ("R1[" + $c[0] + "] 對照：直接跑 git status 會執行") ((Invoke-Review $c[1] $c[2] @('status')) -eq '0 PWNED') ''
+    foreach ($cmd in $cmds) {
+      $got = Invoke-Review $c[1] $c[2] ($cmd -split ' ')
+      Check ("R2[" + $c[0] + "] 從 PowerShell 跑不執行：" + $cmd) ($got -eq '0 safe') $got
+      # Git Bash 會改寫參數裡的 /dev/null，所以經過 sh 再驗一次。
+      $got = Invoke-Review $c[1] $c[2] @('-c', ('alias.viash=!git ' + $cmd), 'viash')
+      Check ("R3[" + $c[0] + "] 從 Git Bash 跑不執行：" + $cmd) ($got -eq '0 safe') $got
+    }
+  }
 
   Write-Output "§C 上限與無基準"
   $small = New-SutCopy "sut-small" 5 $true
@@ -371,7 +500,7 @@ fs.writeFileSync('.gitattributes', '* filter=evil\n'); fs.writeFileSync('s.txt',
   foreach ($h in $hits) { Stop-Process -Id $h.ProcessId -Force -ErrorAction SilentlyContinue }   # 都是本測試啟動的 stub（檔名含本次隨機碼）
 
   # 案數守衛：只證明沒少跑案。
-  $expected = 63
+  $expected = 91
   $ran = $script:pass + $script:fail
   Check "案數守衛：實跑 $expected 案" ($ran -eq $expected) ("實跑=" + $ran)
 }

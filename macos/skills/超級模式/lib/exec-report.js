@@ -231,8 +231,13 @@ function git(cwd, args, limits, extraEnv = {}) {
   return r;
 }
 // 停用 filter 的環境變數：用 GIT_CONFIG_* 蓋過 repo 的設定。使用者自己設的 GIT_CONFIG_* 接在前面，不蓋掉。
+// 列出全部再自己篩：git 的 --get-regexp 比對不到名稱含非法 UTF-8 位元組的設定，會漏列。名稱可以是空字串（filter..clean）。
+// 非法位元組讀進來會變成替代字元，用這個名稱蓋不到原本的設定，所以丟例外，不退回沒有防護的 status。
 function noFilters(cwd, limits) {
-  const keys = git(cwd, ['config', '-z', '--name-only', '--get-regexp', '^filter\\..*\\.(clean|process|required)$'], limits).stdout.split('\0').filter(Boolean);
+  const r = git(cwd, ['config', '-z', '--name-only', '--list'], limits);
+  if (r.status !== 0) throw new Error('git config 失敗');
+  const keys = r.stdout.split('\0').filter((k) => /^filter\.[^]*\.(clean|process|required)$/.test(k));
+  if (keys.some((k) => k.includes('\ufffd'))) throw new Error('git 設定裡有讀不出名稱的 filter');
   let n = Number(process.env.GIT_CONFIG_COUNT) || 0;
   const env = {};
   for (const k of new Set(keys)) {
