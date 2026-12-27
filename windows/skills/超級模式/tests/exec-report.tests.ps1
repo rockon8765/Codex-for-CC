@@ -362,6 +362,89 @@ fs.writeFileSync('中文 檔.txt', 'x\n'); fs.unlinkSync('untracked.txt'); fs.mk
   Write-Utf8 (Join-Path $d $nfc) "one more`n"; Invoke-Git $d add -A; Invoke-Git $d commit -q -m more; Write-Utf8 (Join-Path $d $nfc) "one more`nmine`n"; Write-Utf8 (Join-Path $d $nfd) "other`n"
   $r = Invoke-Sut @{ Dir = $d; Worker = "$gitIn g('mv','\u00e5.txt','moved.txt'); fs.unlinkSync('a\u030a.txt');" }
   Check "B49 Unicode 組成不同的檔名不混為一談 ⇒ 列出刪除" (Test-Has $r.Out '新增 0、修改 0、刪除 1、其他 1') $r.Ctx
+  $d = New-Repo "mv19"; Write-Utf8 (Join-Path $d $nfc) "one more`n"; Invoke-Git $d add -A; Invoke-Git $d commit -q -m more; Write-Utf8 (Join-Path $d $nfd) "one more`n"; Invoke-Git $d add -A
+  $r = Invoke-Sut @{ Dir = $d; Worker = "$gitIn fs.unlinkSync('\u00e5.txt'); g('add','-A');" }
+  Check "B50 乾淨的來源被刪、複本早就在，兩個檔名只差 Unicode 組成 ⇒ 列出刪除，不說成更名" ((Test-Has $r.Out '新增 0、修改 0、刪除 1、其他 1') -and -not (Test-Has $r.Out '更名或複製')) $r.Ctx
+  # 目的檔名派工前被另一個檔用著，而且那個檔沒有搬到別處：不能只說更名。搬到別處的對照是 B39。
+  $d = New-Repo "mv20"; Write-Utf8 (Join-Path $d "draft.txt") "only copy`n"
+  $r = Invoke-Sut @{ Dir = $d; Worker = "$gitIn fs.unlinkSync('draft.txt'); g('mv','a.txt','draft.txt');" }
+  Check "B51 未追蹤的檔被更名來的檔蓋掉 ⇒ 另外列出來" ((Test-Line $r.Out '  更名或複製  a.txt → draft.txt') -and (Test-Line $r.Out '  修改  draft.txt（派工前就有未提交的變更；原內容可能被更名來的檔蓋掉）') -and (Test-Has $r.Out '新增 0、修改 1、刪除 0、其他 1')) $r.Ctx
+  # 合併衝突中的檔被刪掉，狀態碼仍是 UU，沒有 D。
+  $d = New-Repo "mv21"; Invoke-Git $d checkout -q -b side; Write-Utf8 (Join-Path $d "a.txt") "side`n"; Invoke-Git $d commit -q -am side
+  Invoke-Git $d checkout -q -; Write-Utf8 (Join-Path $d "a.txt") "main`n"; Invoke-Git $d commit -q -am main
+  try { Invoke-Git $d merge side } catch {}
+  Write-Utf8 (Join-Path $d "a.txt") "by hand`n"
+  $r = Invoke-Sut @{ Dir = $d; Worker = "fs.unlinkSync('a.txt');" }
+  Check "B52 衝突中的檔被刪 ⇒ 刪除，不說成修改或巢狀 repo" (($r.AtCall -match '(?m)^UU\t.*\ta\.txt\r?$') -and (Test-Line $r.Out '  刪除  a.txt') -and (Test-Has $r.Out '新增 0、修改 0、刪除 1') -and -not (Test-Has $r.Out '巢狀 repo')) ($r.Ctx + ' atCall=' + $r.AtCall)
+  Write-Utf8 (Join-Path $d "a.txt") "again`n"
+  $r = Invoke-Sut @{ Dir = $d; Worker = "fs.unlinkSync('a.txt'); fs.mkdirSync('a.txt');" }
+  Check "B59 衝突中的檔變成同名資料夾 ⇒ 一樣是刪除" ((Test-Line $r.Out '  刪除  a.txt') -and (Test-Has $r.Out '新增 0、修改 0、刪除 1')) $r.Ctx
+  # worker 自己合併出衝突：檔案派工前是乾淨的，不在基準裡。sub 是 submodule，衝突時資料夾還在。
+  $d = New-Repo "mv22"; New-Item -ItemType Directory -Path (Join-Path $d "sub") | Out-Null
+  $link = { param($c) Invoke-Git $d update-index --add --cacheinfo ('160000,' + ($c * 40) + ',sub') }
+  & $link '1'; Invoke-Git $d commit -q -m sub; Invoke-Git $d checkout -q -b side; Write-Utf8 (Join-Path $d "a.txt") "side`n"; Invoke-Git $d add a.txt; & $link '2'; Invoke-Git $d commit -q -m side
+  Invoke-Git $d checkout -q -; Write-Utf8 (Join-Path $d "a.txt") "main`n"; Invoke-Git $d add a.txt; & $link '3'; Invoke-Git $d commit -q -m main
+  $r = Invoke-Sut @{ Dir = $d; Worker = "$gitIn try { g('-c','user.name=t','-c','user.email=t@example.invalid','merge','side'); } catch (e) {} fs.unlinkSync('a.txt');" }
+  $st = @(& $gitCmd.Source -C $d status --porcelain) -join '|'
+  Check "B53 worker 合併出衝突又刪掉檔 ⇒ 刪除；衝突的 submodule 還在，不說成刪除" ($st -eq 'UU a.txt|UU sub' -and (Test-Line $r.Out '  刪除  a.txt') -and (Test-Has $r.Out '新增 0、修改 1、刪除 1')) ($r.Ctx + ' st=' + $st)
+  $d = New-Repo "mv23"; Write-Utf8 (Join-Path $d "draft") "only copy`n"
+  $r = Invoke-Sut @{ Dir = $d; Worker = "fs.unlinkSync('draft'); fs.mkdirSync('draft');" }
+  Check "B54 檔案變成同名資料夾 ⇒ 列出刪除" ((Test-Line $r.Out '  刪除  draft') -and (Test-Has $r.Out '新增 0、修改 0、刪除 1')) $r.Ctx
+  $d = New-Repo "mv32"; Write-Utf8 (Join-Path $d "draft") "only copy`n"
+  $r = Invoke-Sut @{ Dir = $d; Worker = "$gitIn fs.unlinkSync('draft'); fs.mkdirSync('draft'); g('update-index','--add','--cacheinfo','160000,'+'1'.repeat(40)+',draft');" }
+  Check "B65 檔案換成 submodule ⇒ 列出刪除" ((Test-Line $r.Out '  刪除  draft') -and (Test-Has $r.Out '新增 0、修改 0、刪除 1')) $r.Ctx
+  # 只換掉暫存的內容，工作樹的檔沒動、狀態碼也一樣，只有 git 說的來源變了。
+  $long = { param($n) (@(1..40 | ForEach-Object { "$n line $_" }) -join "`n") + "`n" }
+  $d = New-Repo "mv24"; foreach ($f in @('a.txt', 'b.txt')) { Write-Utf8 (Join-Path $d $f) (& $long $f) }; Invoke-Git $d commit -q -am long
+  Invoke-Git $d mv a.txt x.txt; Invoke-Git $d rm -q b.txt; Write-Utf8 (Join-Path $d "x.txt") ((& $long 'a.txt') + "mine`n"); Invoke-Git $d add x.txt; Write-Utf8 (Join-Path $d "x.txt") "scratch`n"
+  $r = Invoke-Sut @{ Dir = $d; Worker = "$gitIn g('update-index','--cacheinfo','100644,'+g('rev-parse','HEAD:b.txt').toString().trim()+',x.txt');" }
+  Check "B55 暫存的內容被換掉、更名來源跟著變 ⇒ 列出來" ((Test-Line $r.Out '  只有 git 狀態改變（更名來源 a.txt → b.txt）  x.txt')) $r.Ctx
+  $d = New-Repo "mv28"; foreach ($f in @($nfc, $nfd)) { Write-Utf8 (Join-Path $d $f) (& $long ([int]$f[0])) }; Invoke-Git $d add -A; Invoke-Git $d commit -q -m two
+  Invoke-Git $d mv $nfc x.txt; Invoke-Git $d rm -q $nfd; Write-Utf8 (Join-Path $d "x.txt") ((& $long ([int]$nfc[0])) + "mine`n"); Invoke-Git $d add x.txt; Write-Utf8 (Join-Path $d "x.txt") "scratch`n"
+  $r = Invoke-Sut @{ Dir = $d; Worker = "$gitIn g('update-index','--cacheinfo','100644,'+g('rev-parse','HEAD:a\u030a.txt').toString().trim()+',x.txt');" }
+  Check "B60 新舊來源只差 Unicode 組成 ⇒ 一樣列出來" (Test-Has $r.Out '  只有 git 狀態改變（更名來源 ') $r.Ctx
+  # 來源、大小、時間都相同，內容不同：靠雜湊分。
+  $d = New-Repo "mv25"; Invoke-Git $d config status.renames copies; Invoke-Git $d mv a.txt a3.txt; Write-Utf8 (Join-Path $d "a2.txt") "one`n"; Invoke-Git $d add a2.txt; Write-Utf8 (Join-Path $d "a2.txt") "two`n"
+  foreach ($f in @('a2.txt', 'a3.txt')) { [System.IO.File]::SetLastWriteTimeUtc((Join-Path $d $f), [datetime]::new(2026, 1, 1, 1, 1, 0, [System.DateTimeKind]::Utc)) }
+  $r = Invoke-Sut @{ Dir = $d; Worker = "$gitIn g('rm','-q','-f','a2.txt'); fs.copyFileSync('a3.txt','a1.txt'); const t=new Date(Date.UTC(2026,0,1,1,1,0)); fs.utimesSync('a1.txt',t,t); g('add','a1.txt');" }
+  Check "B56 內容不同的新檔不當成被搬走的那一個 ⇒ 列出刪除" ((Test-Line $r.Out '  更名或複製  a.txt → a1.txt') -and (Test-Line $r.Out '  刪除  a2.txt')) $r.Ctx
+  # 衝突的 submodule，一邊刪掉、一邊改：狀態碼有 D，資料夾還在。b.txt 是一般檔案，衝突後變成同名資料夾。
+  $d = New-Repo "mv29"; foreach ($f in @('sub', 'sub2')) { New-Item -ItemType Directory -Path (Join-Path $d $f) | Out-Null }
+  $link = { param($p, $c) Invoke-Git $d update-index --add --cacheinfo ('160000,' + ($c * 40) + ',' + $p) }
+  & $link 'sub' '1'; & $link 'sub2' '1'; Invoke-Git $d commit -q -m sub; Invoke-Git $d checkout -q -b side
+  Write-Utf8 (Join-Path $d "b.txt") "side`n"; Invoke-Git $d add b.txt; & $link 'sub' '2'; Invoke-Git $d update-index --force-remove sub2; Invoke-Git $d commit -q -m side
+  New-Item -ItemType Directory -Path (Join-Path $d "sub2") -Force | Out-Null; Invoke-Git $d checkout -q -f -
+  Write-Utf8 (Join-Path $d "b.txt") "main`n"; Invoke-Git $d add b.txt; & $link 'sub2' '3'; Invoke-Git $d update-index --force-remove sub; Invoke-Git $d commit -q -m main
+  $r = Invoke-Sut @{ Dir = $d; Worker = "$gitIn try { g('-c','user.name=t','-c','user.email=t@example.invalid','merge','side'); } catch (e) {} for (const x of ['sub','sub2']) fs.mkdirSync(x,{recursive:true}); fs.unlinkSync('b.txt'); fs.mkdirSync('b.txt');" }
+  $st = @(& $gitCmd.Source -C $d status --porcelain) -join '|'
+  Check "B61 衝突的 submodule 資料夾還在 ⇒ 狀態碼有 D 也不說成刪除" ($st -eq 'UU b.txt|DU sub|UD sub2' -and -not (Test-Has $r.Out '刪除  sub')) ($r.Ctx + ' st=' + $st)
+  Check "B62 衝突的檔變成資料夾 ⇒ 刪除，不說成巢狀 repo" ((Test-Line $r.Out '  刪除  b.txt') -and ($r.Out -notmatch '巢狀 repo／submodule 的內容：[^；\r\n]*b\.txt')) $r.Ctx
+  # 雲端未下載的檔不讀內容（一讀就觸發下載），更名的目的檔也一樣。
+  $d = New-Repo "mv30"; Write-Utf8 (Join-Path $d "a.txt") "one`nmine`n"
+  $r = Invoke-Sut @{ Dir = $d; Worker = "$gitIn g('mv','a.txt','a2.txt'); require('child_process').execFileSync('attrib.exe',['+O','a2.txt']);" }
+  Check "B63 目的檔標成離線 ⇒ 不讀內容，並說明沒比" ((Test-Has $r.Out '新增 0、修改 0、刪除 0、其他 1') -and (Test-Has $r.Out '1 個檔只比大小與修改時間')) $r.Ctx
+  # 雜湊時限用完：退回看大小與時間，沒比內容的檔一個只算一次。
+  $d = New-Repo "mv31"; Invoke-Git $d config status.renames copies
+  foreach ($i in 1..4) { Write-Utf8 (Join-Path $d "a$i.txt") "one`n"; [System.IO.File]::SetLastWriteTimeUtc((Join-Path $d "a$i.txt"), [datetime]::new(2026, 1, 1, 1, 1, 0, [System.DateTimeKind]::Utc)) }
+  Invoke-Git $d rm -q a.txt; Invoke-Git $d add -A; Write-Utf8 (Join-Path $d "draft.txt") "two`n"
+  $r = Invoke-Sut @{ Dir = $d; Sut = (New-SutCopy "nohash" 0 $false @('(2 * $BASE_HASH_SEC)') @('0')); Worker = "$gitIn fs.unlinkSync('draft.txt'); g('mv','a1.txt','draft.txt'); for (const i of [2,3,4]) g('mv','a'+i+'.txt','c'+i+'.txt');" }
+  Check "B64 雜湊時限用完 ⇒ 更名照樣認得出來，檔數不重複算" ((Test-Has $r.Out '新增 0、修改 1、刪除 0、其他 4') -and (Test-Has $r.Out '4 個檔只比大小與修改時間')) $r.Ctx
+  # 來源、大小、時間都相同、內容不同的兩個檔都搬走：依內容各自對上，沒有檔案消失。
+  $d = New-Copies "mv33" 2; Write-Utf8 (Join-Path $d "a2.txt") "two`n"; [System.IO.File]::SetLastWriteTimeUtc((Join-Path $d "a2.txt"), [datetime]::new(2026, 1, 1, 1, 2, 0, [System.DateTimeKind]::Utc))
+  $r = Invoke-Sut @{ Dir = $d; Worker = "$gitIn g('mv','a2.txt','c2.txt'); g('mv','a3.txt','c3.txt');" }
+  Check "B66 內容不同的兩份都搬走 ⇒ 不誤報刪除" (Test-Has $r.Out '新增 0、修改 0、刪除 0、其他 2') $r.Ctx
+  # 派工前比得到內容、收工後標成離線的檔：不讀，但要點名。
+  $d = New-Repo "mv34"; Write-Utf8 (Join-Path $d "a.txt") "two`n"; [System.IO.File]::SetLastWriteTimeUtc((Join-Path $d "a.txt"), [datetime]::new(2026, 1, 1, 1, 1, 0, [System.DateTimeKind]::Utc))
+  $r = Invoke-Sut @{ Dir = $d; Worker = "fs.writeFileSync('a.txt','six\n'); const t=new Date(Date.UTC(2026,0,1,1,1,0)); fs.utimesSync('a.txt',t,t); require('child_process').execFileSync('attrib.exe',['+O','a.txt']);" }
+  Check "B67 收工後讀不到內容的檔要點名" (Test-Has $r.Out '1 個檔只比大小與修改時間，沒比內容（派工前比得到、這次讀不到的：a.txt）') $r.Ctx
+  # 太大、派工前沒算雜湊的檔：退回只看大小與時間，更名照樣認得出來。
+  $d = New-Repo "mv26"; $fs = [System.IO.File]::Create((Join-Path $d "big.bin")); $fs.SetLength(5MB); $fs.Dispose(); Invoke-Git $d add -A; Invoke-Git $d commit -q -m big
+  $fs = [System.IO.File]::OpenWrite((Join-Path $d "big.bin")); $fs.SetLength(5MB + 1); $fs.Dispose()
+  $r = Invoke-Sut @{ Dir = $d; Worker = "$gitIn g('mv','big.bin','big2.bin');" }
+  Check "B57 沒算雜湊的大檔被更名 ⇒ 不另外算刪除，並說明沒比內容" ((Test-Line $r.Out '  更名或複製  big.bin → big2.bin') -and (Test-Has $r.Out '新增 0、修改 0、刪除 0、其他 1') -and (Test-Has $r.Out '1 個檔只比大小與修改時間')) $r.Ctx
+  $d = New-Repo "mv27"; Write-Utf8 (Join-Path $d "a.txt") "one`nmine`n"
+  $r = Invoke-Sut @{ Dir = $d; Worker = "$gitIn g('mv','a.txt','A.txt'); fs.writeFileSync('A.txt','one\nother\n');" }
+  Check "B58 只差大小寫的更名、又改內容 ⇒ 更名與修改都列" ((Test-Line $r.Out '  更名或複製  a.txt → A.txt') -and (Test-Line $r.Out '  修改  A.txt（派工前就有未提交的變更）')) $r.Ctx
 
   # 只移出索引：status 對同一個檔列兩筆（D 與 ??），檔案還在。被忽略的檔只有 D 那一筆。
   $dX = New-Dir "uncache"; foreach ($f in @('a.txt', 'b.txt', 'c.log')) { Write-Utf8 (Join-Path $dX $f) "one`n" }
@@ -604,11 +687,11 @@ fs.writeFileSync('.gitattributes', '* filter=\n');
   $r = Invoke-Sut @{ Dir = $dD; Worker = "for (let i=0;i<33;i++) fs.writeFileSync('m'+i+'.txt','2'); fs.chmodSync(process.argv[process.argv.indexOf('--output-last-message') + 1].replace(/_last\.txt$/, '.txt'), 0o444);" }
   Check "D7 清單寫不進逐字稿 ⇒ 46，不叫人去逐字稿找" (($r.Code -eq 46) -and (Test-Has $r.Err 'EXEC_TRANSCRIPT_FAILED') -and (Test-Has $r.Err '…另外 3 個沒列出，而且清單寫不進逐字稿') -and -not (Test-Has $r.Log '===== CHANGES =====')) $r.Ctx
   # 收工後雜湊算不出來（逾時、檔案被鎖）只剩大小與時間可比時，要算進「沒比內容」的數字。
-  $fn = [System.Management.Automation.Language.Parser]::ParseFile($ExecSut, [ref]$null, [ref]$null).Find({ param($x) $x -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -eq 'Test-FileChanged' }, $true)
-  $got = $(if ($fn) { & {
+  $fn = @([System.Management.Automation.Language.Parser]::ParseFile($ExecSut, [ref]$null, [ref]$null).FindAll({ param($x) $x -is [System.Management.Automation.Language.FunctionDefinitionAst] -and @('Get-NewHash', 'Test-FileChanged') -contains $x.Name }, $true))
+  $got = $(if ($fn.Count) { & {
     function Get-FileHashText { return '' }
     $BASE_HASH_SEC = 10
-    . ([scriptblock]::Create($fn.Extent.Text))
+    . ([scriptblock]::Create(($fn | ForEach-Object { $_.Extent.Text }) -join "`n"))
     $ctx = @{ Sw = [System.Diagnostics.Stopwatch]::StartNew(); Plain = 0 }
     $changed = Test-FileChanged @{ Len = 4; Hash = 'A'; Ticks = 1 } @{ Len = 4; Hash = ''; Ticks = 1 } 'x' $ctx
     "$changed/$($ctx.Plain)"
@@ -648,7 +731,7 @@ fs.writeFileSync('.gitattributes', '* filter=\n');
   foreach ($h in $hits) { Stop-Process -Id $h.ProcessId -Force -ErrorAction SilentlyContinue }   # 都是本測試啟動的 stub（檔名含本次隨機碼）
 
   # 案數守衛：只證明沒少跑案。
-  $expected = 128
+  $expected = 146
   $ran = $script:pass + $script:fail
   Check "案數守衛：實跑 $expected 案" ($ran -eq $expected) ("實跑=" + $ran)
 }
