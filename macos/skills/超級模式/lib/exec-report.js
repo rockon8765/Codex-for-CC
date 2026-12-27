@@ -15,7 +15,7 @@
  * 狀態檔有兩個：<狀態檔>（檔案清單，只有非 git 有）與 <狀態檔>.head（最後才寫，有它才代表基準完整）。
  * ⚠️ 狀態檔要放在 worker 沙箱寫不到的地方：after 會照它寫的路徑去跑 git，被改掉就等於讓 worker 指定對哪個 repo 跑。
  * 只供人核對：失敗時 stderr 印一行原因、exit 1，由呼叫端改印「無基準」，不擋派工、不影響退出碼。
- * 不讀檔案內容、不算雜湊：只看大小、mtime、ctime。分不出變更是誰做的。
+ * 不讀檔案內容、不算雜湊：只看大小、mtime、ctime，認更名時加看 inode。分不出變更是誰做的。
  * ⚠️ 一律用同步呼叫：非同步版遇到卡住的檔案系統呼叫時，process.exit() 也會跟著卡住（2026-12-25 實測）。
  *    同步版卡住時由呼叫端的 alarm 收掉。
  */
@@ -46,7 +46,7 @@ const gone = (e) => Boolean(e) && (e.code === 'ENOENT' || e.code === 'ENOTDIR');
 const realOr = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
 // 看一眼路徑。不存在、是資料夾、讀不到要分開：讀不到不能當成刪除。
 function look(p) {
-  try { const s = fs.lstatSync(p); return s.isDirectory() ? { state: 'dir', st: null } : { state: 'file', st: statOf(s) }; }
+  try { const s = fs.lstatSync(p); return s.isDirectory() ? { state: 'dir', st: null } : { state: 'file', st: statOf(s), ino: s.ino }; }
   catch (e) { return { state: gone(e) ? 'gone' : 'unreadable', st: null }; }
 }
 // 磁碟根、家目錄或它的上層：範圍太大，走訪 ~/Library 還會跳出系統的隱私權限詢問。比 dev＋ino：路徑大小寫不同、經過連結都認得。
@@ -60,7 +60,7 @@ function tooWide(dir) {
 }
 
 // ── 比對結果 ─────────────────────────────────────────────────────────────────
-const newDiff = () => ({ add: [], mod: [], modDirty: [], del: [], meta: [], other: [], lost: [], hints: [], notes: [], how: '' });
+const newDiff = () => ({ add: [], mod: [], modDirty: [], replaced: [], del: [], meta: [], other: [], lost: [], hints: [], notes: [], how: '' });
 const firstFew = (a) => a.slice(0, 5).join('、') + (a.length > 5 ? '…' : '');
 // 大小或 mtime 不同＝修改；只有 ctime 不同另外算：權限、擴充屬性、雲端同步都會改 ctime，也可能是改完內容又還原時間。
 const changed = (a, b) => {
@@ -75,9 +75,10 @@ function render(d) {
     ...by('新增', d.add),
     ...by('修改', d.mod),
     ...by('修改', d.modDirty, '（派工前就有未提交的變更）'),
+    ...by('修改', d.replaced, '（派工前就有未提交的變更；原內容可能被更名來的檔蓋掉）'),
     ...by('刪除', d.del),
   ];
-  const n = `新增 ${d.add.length}、修改 ${d.mod.length + d.modDirty.length}、刪除 ${d.del.length}${d.other.length ? `、其他 ${d.other.length}` : ''}`;
+  const n = `新增 ${d.add.length}、修改 ${d.mod.length + d.modDirty.length + d.replaced.length}、刪除 ${d.del.length}${d.other.length ? `、其他 ${d.other.length}` : ''}`;
   const tail = [...d.hints];
   if (d.meta.length) tail.push(`另有 ${d.meta.length} 個檔只有 ctime 變（多半是權限、屬性或同步軟體，也可能是改完又還原時間）：${firstFew([...d.meta].sort().map(printable))}`);
   if (d.notes.length) tail.push(`沒比對到：${d.notes.join('；')}`);
@@ -287,17 +288,18 @@ function gitBefore(cwd, stateFile, limits) {
   };
 }
 
-// 派工前後的更名：git 的 R／C 是和 HEAD 比，不代表 worker 這次搬了哪一個檔，所以靠檔案本身認——來源對得上，大小與 mtime 也相同。
-// arrived＝這次列成「更名或複製」的目的檔 [來源, st]；vanished＝派工前在、現在不見的檔 [路徑, 派工前的紀錄]。
+// 派工前後的更名：git 的 R／C 是和 HEAD 比，不代表 worker 這次搬了哪一個檔，所以靠檔案本身認——來源、大小、mtime 與 inode 都相同。
+// arrived＝這次列成「更名或複製」的目的檔 [來源, 這次的紀錄]；vanished＝派工前在、現在不見或換成別的檔 [路徑, 派工前的紀錄]。
 // 回傳認得出是被搬走的路徑。同樣條件的檔不見得比出現的多，就分不出哪一個被搬走：都不算，寧可多列刪除。
 function movedPaths(arrived, vanished) {
   const key = (from, st) => `${from}\0${st[0]}\0${st[1]}`;
   // p.from：派工前就更名過，這次又改名。未追蹤的檔只是和來源同名，不拿檔名當來源。
   const keysOf = ([k, p]) => [p.code === '??' ? '' : k, p.from].filter(Boolean).map((from) => key(from, p.st));
-  const count = (keys) => keys.reduce((m, x) => m.set(x, (m.get(x) || 0) + 1), new Map());
-  const here = count(arrived.map(([from, st]) => key(from, st)));
-  const lost = count(vanished.flatMap(keysOf));
-  return new Set(vanished.filter((v) => keysOf(v).some((x) => (here.get(x) || 0) >= lost.get(x))).map(([k]) => k));
+  const here = new Map(); // key → 出現的檔的 inode
+  for (const [from, f] of arrived) here.set(key(from, f.st), [...(here.get(key(from, f.st)) || []), f.ino]);
+  const lost = vanished.flatMap(keysOf).reduce((m, x) => m.set(x, (m.get(x) || 0) + 1), new Map());
+  const isMoved = (v) => keysOf(v).some((x) => { const inos = here.get(x) || []; return inos.length >= lost.get(x) && inos.includes(v[1].ino); });
+  return new Set(vanished.filter(isMoved).map(([k]) => k));
 }
 
 function gitAfter(head, limits) {
@@ -311,50 +313,65 @@ function gitAfter(head, limits) {
     if (s.head) d.hints.push(`HEAD 變了，commit 裡的變動不算在上面的數字：${head.head ? `用 git diff --stat ${head.head} ${s.head} 看` : '派工前還沒有 commit，用 git log --stat 看'}。`);
   }
   const movedFrom = new Set(head.files.map(([, p]) => p.from)); // 派工前就已更名：舊檔名本來就不在了
-  const isGone = (k) => look(path.join(head.root, k)).state === 'gone';
+  const noFile = (state) => state === 'gone' || state === 'dir'; // 變成同名資料夾，原本的檔也是不在了
+  const isGone = (k) => noFile(look(path.join(head.root, k)).state);
   const arrived = [];
+  const replaced = []; // 派工前就有別的檔、這次被更名來的檔接手的路徑
+  // submodule 沒有變動時不在 status 裡，從索引找；衝突中的也在索引裡。
+  const subs = new Set(git(head.root, ['ls-files', '-s', '-z'], limits).stdout.split('\0').filter((l) => l.startsWith('160000 ')).map((l) => l.slice(l.indexOf('\t') + 1)));
   const cleanLost = new Set(); // 派工前沒有修改（不在 status 裡）、這次不見了的更名來源
   const noteSource = (from) => { if (from && !had.has(from) && !movedFrom.has(from) && isGone(from)) cleanLost.add(from); };
   for (const [k, f] of s.files) {
     const p = before.get(k);
     before.delete(k);
-    if (!p && f.state === 'gone' && movedFrom.has(k)) continue;
     // 派工前列過的看檔案在不在就好，狀態碼不一定有 D（合併衝突中的 UU 被刪掉仍是 UU）。
-    if (f.state === 'gone' && (p ? p.state !== 'gone' : f.code.includes('D'))) {
+    // 現在是資料夾時，要確定原本是檔案：submodule 與巢狀 repo 本來就是資料夾。
+    const lost = f.state === 'gone' ? (p ? p.state !== 'gone' : /D|U|AA/.test(f.code))
+      : f.state === 'dir' && (p ? p.state === 'file' : /D|U|AA/.test(f.code) && !subs.has(k));
+    if (!p && movedFrom.has(k) && (lost || f.state === 'gone')) continue;
+    if (lost) {
       d.del.push(k);
       noteSource(f.from); // 更名後又刪掉：派工前就在的是原檔名
       continue;
     }
-    const c = p && (p.st && f.st ? changed(p.st, f.st) : p.state !== f.state && 'mod');
+    // 來源變了、inode 也不同：路徑上換了一個檔，大小與 mtime 剛好相同也算。
+    const swapped = p && p.st && f.st && f.from && p.from !== f.from && p.ino !== f.ino;
+    const c = swapped ? 'mod' : p && (p.st && f.st ? changed(p.st, f.st) : p.state !== f.state && 'mod');
     if (p && (c !== 'mod' || p.from === f.from || !f.from)) { // 派工前就列在 status 的檔：看檔案本身有沒有動，不看狀態碼
       if (c !== 'mod') noteSource(f.from); // 檔案沒動，git 卻改說它是某個檔更名來的：是那個來源這次不見了
       if (c === 'mod') d.modDirty.push(k);
-      else if (p.code !== f.code) d.other.push([`只有 git 狀態改變（${p.code} → ${f.code}）`, k]); // 例如被 git add：不說成修改
-      else if (c) d.meta.push(k);
+      else { // 例如被 git add：不說成修改
+        const what = [p.code !== f.code && `${p.code} → ${f.code}`, p.from && f.from && p.from !== f.from && `更名來源 ${printable(p.from)} → ${printable(f.from)}`].filter(Boolean);
+        if (what.length) d.other.push([`只有 git 狀態改變（${what.join('，')}）`, k]);
+        if (c) d.meta.push(k);
+      }
     } else if (f.code.includes('+')) d.other.push([`git 狀態 ${f.code}（索引裡已刪除，檔案還在）`, k]);
     else if (f.from) {
       d.other.push(['更名或複製', `${f.from} → ${k}`]);
-      if (f.st) arrived.push([f.from, f.st]);
+      if (f.st) arrived.push([f.from, f]);
+      if (p && p.st) replaced.push([k, p]);
     } else if (/[?A]/.test(f.code)) d.add.push(k);
     else d.mod.push(k);
   }
   const arrivedFrom = new Set(arrived.map(([from]) => from));
   for (const from of cleanLost) if (!arrivedFrom.has(from)) d.del.push(from); // 有新的目的檔時，上面已列成更名
-  const moved = movedPaths(arrived, arrived.length ? [...before].filter(([k, p]) => p.st && isGone(k)) : []);
+  const moved = movedPaths(arrived, arrived.length ? [...[...before].filter(([k, p]) => p.st && isGone(k)), ...replaced] : []);
+  for (const [k] of replaced) if (!moved.has(k)) d.replaced.push(k); // 搬到別處的，上面已列成更名
   const sources = new Set([...s.files.values()].map((f) => f.from));
   for (const [k, p] of before) { // 派工前列在 status、現在沒有了
     const now = look(path.join(head.root, k));
     if (moved.has(k)) continue; // 上面已列成更名
     if (now.state === 'gone' && p.state === 'gone' && (sources.has(k) || (p.from && sources.has(p.from)))) continue; // 派工前就不在了，這次只是 git 把它認成更名的來源
     const wrote = now.st && (!p.st || changed(p.st, now.st) === 'mod') ? '；派工期間被寫過' : '';
-    if (now.state === 'gone' && p.state !== 'gone') d.del.push(k);
+    if (now.state === 'gone' ? p.state !== 'gone' : now.state === 'dir' && p.state === 'file') d.del.push(k);
     else if (now.state === 'unreadable') d.other.push(['結果不明（收工後讀不到）', k]);
     else d.other.push([`不再是未提交變更（改回 HEAD、已 commit 或改成被忽略${wrote}）`, k]);
   }
   d.notes.push('.gitignore 忽略的檔');
-  // 巢狀 repo 與 submodule 的內容一律沒看（見上面的安全說明）。submodule 沒有變動時不在 status 裡，從索引找。
-  const subs = git(head.root, ['ls-files', '-s', '-z'], limits).stdout.split('\0').filter((l) => l.startsWith('160000 ')).map((l) => l.slice(l.indexOf('\t') + 1));
-  const nested = new Set([...[...s.files].filter(([, f]) => f.state === 'dir').map(([k]) => k), ...subs]);
+  // 搬走後原地改寫、又還原時間的，大小、時間與 inode 都一樣，看不出來。
+  if (moved.size) d.notes.push(`認定被搬走的 ${moved.size} 個檔沒比內容：${firstFew([...moved].map(printable))}`);
+  // 巢狀 repo 與 submodule 的內容一律沒看（見上面的安全說明）。
+  const nested = new Set([...[...s.files].filter(([, f]) => f.state === 'dir' && !/D|U|AA/.test(f.code)).map(([k]) => k), ...subs]);
   if (nested.size) d.notes.push(`巢狀 repo／submodule 的內容：${firstFew([...nested].map(printable))}`);
   const warn = [...new Set([...head.warn, ...s.warn])];
   if (warn.length) d.notes.push(`git status 有警告，那些地方可能沒看到：${firstFew(warn.map((w) => printable(w).slice(0, 200)))}`);
