@@ -361,6 +361,24 @@ echo mine >> "$B/a.txt"
 WORKER='git mv a.txt a2.txt; rm a2.txt'
 run "$B" -q
 line  "H24 對照：更名後又刪掉 ⇒ 原本的檔照樣算刪除" "$OUT" "  刪除  a.txt"
+newrepo samename   # 更名走之後又建一個同名的新檔：那是另一個檔，刪了要列
+g mv a.txt a2.txt; echo new > "$B/a.txt"
+WORKER='rm a.txt'
+run "$B" -q
+line  "H25 派工前就更名、同名的新檔被刪 ⇒ 列出刪除"   "$OUT" "  刪除  a.txt"
+has   "H26 只算一筆刪除"                    "$OUT" "新增 0、修改 0、刪除 1"
+newrepo samenamemoved
+g mv a.txt a2.txt; echo new > "$B/a.txt"
+WORKER='git mv a2.txt a3.txt; rm a.txt'
+run "$B" -q
+line  "H27 同時又改一次名 ⇒ 同名新檔的刪除照樣列出"   "$OUT" "  刪除  a.txt"
+has   "H28 更名與刪除各算一筆"                "$OUT" "新增 0、修改 0、刪除 1、其他 1"
+newrepo copies   # 使用者開了複製偵測：一個來源對到兩個新檔，派工前就這樣
+g config status.renames copies; cp "$B/a.txt" "$B/a2.txt"; cp "$B/a.txt" "$B/a3.txt"; g rm -q a.txt; g add a2.txt a3.txt
+chk   "H29 前置：一筆複製、一筆更名"             "$(git -C "$B" status --porcelain | cut -c1-2 | tr -d '\n ')" "CR"
+WORKER='git rm -qf a2.txt'
+run "$B" -q
+line  "H30 派工前就有的更名不遮住另一份的刪除"       "$OUT" "  刪除  a2.txt"
 
 echo "§S 收工後的 git 在沙箱外跑，不得執行 worker 埋的指令"
 # 大小相同、時間不同：git status 才會去讀內容、跑 filter。
@@ -739,7 +757,7 @@ line  "F17 用留下的基準補做比對：新增"            "$RECOVER" "  新
 line  "F18 也看得到刪除"                      "$RECOVER" "  刪除  during.txt"
 pgrep -f "$LEAF" | while read -r pid; do kill "$pid" 2>/dev/null; done   # 都是本測試啟動的 stub（檔名含本次隨機碼）
 
-EXPECTED_CHECKS=296   # 只證明「沒少跑案」，不證明案子有牙齒
+EXPECTED_CHECKS=302   # 只證明「沒少跑案」，不證明案子有牙齒
 total=$((pass+fail))
 if [ "$total" -ne "$EXPECTED_CHECKS" ]; then no "案數守衛" "實跑 ${total}，預期 ${EXPECTED_CHECKS}"; fi
 echo "exec-report.tests: pass=${pass} fail=${fail}"

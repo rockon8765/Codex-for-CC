@@ -274,6 +274,20 @@ fs.writeFileSync('中文 檔.txt', 'x\n'); fs.unlinkSync('untracked.txt'); fs.mk
   Invoke-Git $dM init -q; Invoke-Git $dM add -A; Invoke-Git $dM commit -q -m init; Write-Utf8 (Join-Path $dM "a.txt") "one`nmine`n"
   $r = Invoke-Sut @{ Dir = $dM; Worker = "$gitIn g('mv','a.txt','b.txt');" }
   Check "B28 派工前有未提交修改、worker 更名 ⇒ 只算更名，不另外算刪除" ((Test-Line $r.Out '  更名或複製  a.txt → b.txt') -and (Test-Has $r.Out '新增 0、修改 0、刪除 0、其他 1')) $r.Ctx
+  # 更名走之後又建一個同名的新檔：那是另一個檔，刪了要列。
+  $dS = New-Renamed "ren9"; Write-Utf8 (Join-Path $dS "a.txt") "new`n"
+  $r = Invoke-Sut @{ Dir = $dS; Worker = "fs.unlinkSync('a.txt');" }
+  Check "B29 派工前就更名、同名的新檔被刪 ⇒ 列出刪除" ((Test-Line $r.Out '  刪除  a.txt') -and (Test-Has $r.Out '新增 0、修改 0、刪除 1')) $r.Ctx
+  $dS = New-Renamed "ren10"; Write-Utf8 (Join-Path $dS "a.txt") "new`n"
+  $r = Invoke-Sut @{ Dir = $dS; Worker = "$gitIn g('mv','moved.txt','other.txt'); fs.unlinkSync('a.txt');" }
+  Check "B30 同時又改一次名 ⇒ 同名新檔的刪除照樣列出" ((Test-Line $r.Out '  刪除  a.txt') -and (Test-Has $r.Out '新增 0、修改 0、刪除 1、其他 1')) $r.Ctx
+  # 使用者開了複製偵測：一個來源對到兩個新檔，派工前就這樣。
+  $dC = New-Dir "ren11"; Write-Utf8 (Join-Path $dC "a.txt") "one`n"
+  Invoke-Git $dC init -q; Invoke-Git $dC add -A; Invoke-Git $dC commit -q -m init; Invoke-Git $dC config status.renames copies
+  foreach ($f in @('a2.txt', 'a3.txt')) { Write-Utf8 (Join-Path $dC $f) "one`n" }
+  Invoke-Git $dC rm -q a.txt; Invoke-Git $dC add -A
+  $r = Invoke-Sut @{ Dir = $dC; Worker = "$gitIn g('rm','-q','-f','a2.txt');" }
+  Check "B31 派工前就有的更名不遮住另一份的刪除" (($r.AtCall -match '(?m)^C \t.*\ta2\.txt\r?$') -and (Test-Line $r.Out '  刪除  a2.txt')) ($r.Ctx + ' atCall=' + $r.AtCall)
 
   # 只移出索引：status 對同一個檔列兩筆（D 與 ??），檔案還在。被忽略的檔只有 D 那一筆。
   $dX = New-Dir "uncache"; foreach ($f in @('a.txt', 'b.txt', 'c.log')) { Write-Utf8 (Join-Path $dX $f) "one`n" }
@@ -560,7 +574,7 @@ fs.writeFileSync('.gitattributes', '* filter=\n');
   foreach ($h in $hits) { Stop-Process -Id $h.ProcessId -Force -ErrorAction SilentlyContinue }   # 都是本測試啟動的 stub（檔名含本次隨機碼）
 
   # 案數守衛：只證明沒少跑案。
-  $expected = 107
+  $expected = 110
   $ran = $script:pass + $script:fail
   Check "案數守衛：實跑 $expected 案" ($ran -eq $expected) ("實跑=" + $ran)
 }
