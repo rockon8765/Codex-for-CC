@@ -320,6 +320,24 @@ function Test-FileChanged($old, $new, [string]$full, $ctx) {
 }
 # 已從索引移除、檔案還在（git rm --cached）。DU、DD 是合併衝突，不算。
 function Test-IndexOnly($r) { return ($r.Code -match '^D ' -and $r.Len -ge 0) }
+# 派工前後的更名：git 的 R／C 是和 HEAD 比，不代表 worker 這次搬了哪一個檔，所以靠檔案本身認——來源對得上，大小與修改時間也相同。
+# $arrived＝這次列成「更名或複製」的目的檔，每筆一個 Get-MoveKey；$vanished＝派工前在、現在不見的路徑；$old＝派工前的紀錄。
+# 回傳認得出是被搬走的路徑。同樣條件的檔不見得比出現的多，就分不出哪一個被搬走：都不算，寧可多列刪除。
+function Get-MoveKey([string]$from, $r) { return ($from + '|' + $r.Len + '|' + $r.Ticks) }
+function Get-MovedPaths($arrived, $vanished, $old) {
+  $here = New-Object System.Collections.Hashtable ([StringComparer]::Ordinal)
+  $lost = New-Object System.Collections.Hashtable ([StringComparer]::Ordinal)
+  $keys = New-Object System.Collections.Hashtable ([StringComparer]::Ordinal)
+  foreach ($x in $arrived) { $here[$x] = 1 + [int]$here[$x] }
+  foreach ($k in $vanished) {
+    # From：派工前就更名過，這次又改名。未追蹤的檔只是和來源同名，不拿檔名當來源。
+    $keys[$k] = @(@($(if ($old[$k].Code -ne '??') { $k }), $old[$k].From) | Where-Object { $_ } | ForEach-Object { Get-MoveKey $_ $old[$k] })
+    foreach ($x in $keys[$k]) { $lost[$x] = 1 + [int]$lost[$x] }
+  }
+  foreach ($k in $vanished) {
+    if (@($keys[$k] | Where-Object { [int]$here[$_] -ge $lost[$_] }).Count) { $k }
+  }
+}
 # 回傳 @{ Lines=每個變動一行; Add; Mod; Del; Other; Hints=怎麼看沒列出的變動; Notes=沒比對到什麼; Warn=git 警告全文 }
 function Compare-DirState($b, $a) {
   $lines = New-Object 'System.Collections.Generic.List[string]'
@@ -327,7 +345,15 @@ function Compare-DirState($b, $a) {
   $hints = New-Object 'System.Collections.Generic.List[string]'
   $n = @{ Add = 0; Mod = 0; Del = 0; Other = 0 }
   $ctx = @{ Sw = [System.Diagnostics.Stopwatch]::StartNew(); Plain = [int]$b.Plain }
-  $movedFrom = @($b.Files.Values | Where-Object { $_.Code -match 'R' -and $_.From } | ForEach-Object { $_.From })   # 派工前就已更名：舊檔名本來就不在了
+  # 路徑集合一律用 Ordinal 比：-ccontains 會把組成不同的 Unicode 檔名當成同一個，檔案多時也慢。
+  $newSet = { , (New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)) }
+  $movedFrom = & $newSet   # 派工前就已更名：舊檔名本來就不在了
+  foreach ($f in $b.Files.Values) { if ($f.Code -match 'R' -and $f.From) { [void]$movedFrom.Add($f.From) } }
+  $isThere = { param($p) [System.IO.File]::Exists([System.IO.Path]::Combine($b.Root, $p.Replace('/', '\'))) }
+  $arrived = New-Object 'System.Collections.Generic.List[string]'
+  $arrivedFrom = & $newSet
+  $cleanLost = & $newSet   # 派工前沒有修改（不在 status 裡）、這次不見了的更名來源
+  $noteSource = { param($p) if ($p -and -not $b.Files.ContainsKey($p) -and -not $movedFrom.Contains($p) -and -not (& $isThere $p)) { [void]$cleanLost.Add($p) } }
   foreach ($k in $a.Files.Keys) {
     $new = $a.Files[$k]
     $full = [System.IO.Path]::Combine($a.Root, $k.Replace('/', '\'))
@@ -335,7 +361,9 @@ function Compare-DirState($b, $a) {
     $known = $b.Files.TryGetValue($k, [ref]$old)
     $unindexed = (Test-IndexOnly $new) -and -not ($known -and (Test-IndexOnly $old))   # 這次才移出索引
     if ($known) {
-      if (-not (Test-FileChanged $old $new $full $ctx) -and ($old.From -ceq $new.From -or -not $new.From)) {
+      # 檔案沒動，git 卻改說它是某個檔更名來的：是那個來源這次不見了，不是這次更名。只差大小寫的更名除外，新舊檔名在這裡是同一個鍵。
+      if (-not (Test-FileChanged $old $new $full $ctx) -and ($old.From -ceq $new.From -or $new.From -ne $k)) {
+        & $noteSource $new.From
         # 內容沒變、只有狀態碼變（例如被 git add）：不說成修改。
         if ($unindexed) { $n.Other++; $lines.Add('移出 git 索引，檔案還在  ' + $k) }
         elseif ($old.Code -cne $new.Code) { $n.Other++; $lines.Add('只有 git 狀態改變（' + $old.Code + ' → ' + $new.Code + '）  ' + $k) }
@@ -343,11 +371,17 @@ function Compare-DirState($b, $a) {
       }
     }
     elseif ($b.Mode -eq 'files') { $n.Add++; $lines.Add('新增  ' + $k); continue }
-    if (-not $known -and $new.Len -lt 0 -and $movedFrom -ccontains $k) { continue }
+    if (-not $known -and $new.Len -lt 0 -and $movedFrom.Contains($k)) { continue }
     # 派工前就已更名的檔，來源路徑前後相同：這次的變動是改內容或刪除，不是更名。
     $renamed = $new.From -and -not ($known -and $old.From -ceq $new.From)
-    if ($new.Code -match 'D' -and $new.Len -lt 0) { $n.Del++; $lines.Add('刪除  ' + $k + $(if ($renamed) { '（由 ' + $new.From + ' 更名而來）' } else { '' })) }
-    elseif ($renamed) { $n.Other++; $lines.Add('更名或複製  ' + $new.From + ' → ' + $k) }
+    if ($new.Code -match 'D' -and $new.Len -lt 0) {
+      $n.Del++; $lines.Add('刪除  ' + $k + $(if ($renamed) { '（由 ' + $new.From + ' 更名而來）' } else { '' }))
+      & $noteSource $new.From   # 更名後又刪掉：派工前就在的是原檔名
+    }
+    elseif ($renamed) {
+      $n.Other++; $lines.Add('更名或複製  ' + $new.From + ' → ' + $k)
+      if ($new.Len -ge 0) { $arrived.Add((Get-MoveKey $new.From $new)); [void]$arrivedFrom.Add($new.From) }
+    }
     elseif ($unindexed -and -not $known) { $n.Other++; $lines.Add('移出 git 索引，檔案還在  ' + $k) }
     elseif (-not $known -and $new.Code -match '[?A]') { $n.Add++; $lines.Add('新增  ' + $k) }
     else {
@@ -355,13 +389,22 @@ function Compare-DirState($b, $a) {
       $lines.Add('修改  ' + $k + $(if ($known -and $b.Mode -eq 'git') { '（派工前就有未提交的變更' + $(if ($unindexed) { '；這次另外移出 git 索引' } else { '' }) + '）' } else { '' }))
     }
   }
-  # 這次派工才更名的來源；派工前就有的更名不算。
-  $movedAway = @($a.Files.Keys | Where-Object { $a.Files[$_].Code -match 'R' -and $a.Files[$_].From -and -not ($b.Files.ContainsKey($_) -and $b.Files[$_].From -ceq $a.Files[$_].From) } | ForEach-Object { $a.Files[$_].From })
+  foreach ($from in $cleanLost) {
+    if (-not $arrivedFrom.Contains($from)) { $n.Del++; $lines.Add('刪除  ' + $from) }   # 有新的目的檔時，上面已列成更名
+  }
+  $moved = & $newSet
+  if ($arrived.Count) {
+    $vanished = @($b.Files.Keys | Where-Object { $b.Files[$_].Len -ge 0 -and -not $a.Files.ContainsKey($_) -and -not (& $isThere $_) })
+    foreach ($p in @(Get-MovedPaths $arrived $vanished $b.Files)) { [void]$moved.Add($p) }
+  }
+  $sources = & $newSet
+  foreach ($f in $a.Files.Values) { if ($f.From) { [void]$sources.Add($f.From) } }
   foreach ($k in $b.Files.Keys) {
     if ($a.Files.ContainsKey($k)) { continue }
-    $there = [System.IO.File]::Exists([System.IO.Path]::Combine($b.Root, $k.Replace('/', '\')))
-    # 上面已列成更名的來源，或派工前更名過、這次又改名的中間檔名：不另外算成刪除。派工前未追蹤的檔只是和來源同名，照樣算。
-    if (-not $there -and (($b.Files[$k].Code -ne '??' -and $movedAway -ccontains $k) -or ($b.Files[$k].From -and $movedAway -ccontains $b.Files[$k].From))) { continue }
+    if ($moved.Contains($k)) { continue }   # 上面已列成更名
+    $there = & $isThere $k
+    # 派工前就不在了，這次只是 git 把它認成更名的來源。
+    if (-not $there -and $b.Files[$k].Len -lt 0 -and ($sources.Contains($k) -or ($b.Files[$k].From -and $sources.Contains($b.Files[$k].From)))) { continue }
     if (-not $there -and ($b.Mode -eq 'files' -or $b.Files[$k].Code -eq '??' -or $b.Files[$k].Len -ge 0)) { $n.Del++; $lines.Add('刪除  ' + $k) }
     elseif ($b.Mode -eq 'git') { $n.Other++; $lines.Add('不再是未提交變更（改回 HEAD 或已 commit）  ' + $k) }
     else { $n.Other++; $lines.Add('結果不明（收工後沒掃到）  ' + $k) }

@@ -289,6 +289,80 @@ fs.writeFileSync('中文 檔.txt', 'x\n'); fs.unlinkSync('untracked.txt'); fs.mk
   $r = Invoke-Sut @{ Dir = $dC; Worker = "$gitIn g('rm','-q','-f','a2.txt');" }
   Check "B31 派工前就有的更名不遮住另一份的刪除" (($r.AtCall -match '(?m)^C \t.*\ta2\.txt\r?$') -and (Test-Line $r.Out '  刪除  a2.txt')) ($r.Ctx + ' atCall=' + $r.AtCall)
 
+  # git 的 R／C 是和 HEAD 比，不代表 worker 搬了哪一個檔：下面各案都靠檔案本身的大小與時間來認。
+  function New-Repo([string]$name) {
+    $d = New-Dir $name; Write-Utf8 (Join-Path $d "a.txt") "one`n"; Write-Utf8 (Join-Path $d "b.txt") "alpha`nbeta`ngamma`n"
+    Invoke-Git $d init -q; Invoke-Git $d add -A; Invoke-Git $d commit -q -m init
+    return $d
+  }
+  # 派工前 C a→a2、R a→a3，兩份時間不同。
+  function New-Copies([string]$name, [int]$minute2 = 1) {
+    $d = New-Repo $name; Invoke-Git $d config status.renames copies
+    foreach ($f in @('a2.txt', 'a3.txt')) {
+      Write-Utf8 (Join-Path $d $f) "one`n"
+      [System.IO.File]::SetLastWriteTimeUtc((Join-Path $d $f), [datetime]::new(2026, 1, 1, 1, $(if ($f -eq 'a2.txt') { $minute2 } else { 2 }), 0, [System.DateTimeKind]::Utc))
+    }
+    Invoke-Git $d rm -q a.txt; Invoke-Git $d add -A
+    return $d
+  }
+  $d = New-Repo "mv1"; Write-Utf8 (Join-Path $d "a2.txt") "one`n"; Invoke-Git $d add a2.txt; Write-Utf8 (Join-Path $d "a.txt") "one`nmine`n"
+  $r = Invoke-Sut @{ Dir = $d; Worker = "$gitIn fs.unlinkSync('a.txt'); g('add','-A');" }
+  Check "B32 沒 commit 的內容被刪、git 說成更名到早就在的複本 ⇒ 列出刪除" ((Test-Line $r.Out '  刪除  a.txt') -and (Test-Line $r.Out '  只有 git 狀態改變（A  → R ）  a2.txt') -and -not (Test-Has $r.Out '更名或複製')) $r.Ctx
+  $d = New-Repo "mv2"; Invoke-Git $d rm -q a.txt; Write-Utf8 (Join-Path $d "a.txt") "local`n"
+  $r = Invoke-Sut @{ Dir = $d; Worker = "$gitIn fs.writeFileSync('a2.txt', g('show','HEAD:a.txt')); g('add','a2.txt'); fs.unlinkSync('a.txt');" }
+  Check "B33 移出 git 後重建的檔被刪 ⇒ 列出刪除" ((Test-Line $r.Out '  刪除  a.txt') -and (Test-Line $r.Out '  更名或複製  a.txt → a2.txt')) $r.Ctx
+  $d = New-Repo "mv3"; Invoke-Git $d config status.renames true; foreach ($f in @('a2.txt', 'a3.txt')) { Write-Utf8 (Join-Path $d $f) "one`n" }; Invoke-Git $d rm -q a.txt; Invoke-Git $d add -A
+  $r = Invoke-Sut @{ Dir = $d; Worker = "$gitIn g('rm','-q','-f','a2.txt');" }
+  Check "B34 預設設定、更名的那一份被刪 ⇒ 列出刪除，另一份不說成更名" ((Test-Line $r.Out '  刪除  a2.txt') -and (Test-Has $r.Out '新增 0、修改 0、刪除 1、其他 1') -and -not (Test-Has $r.Out '更名或複製')) $r.Ctx
+  $r = Invoke-Sut @{ Dir = (New-Copies "mv4"); Worker = "$gitIn g('mv','a3.txt','a1.txt');" }
+  Check "B35 只是改名、git 把 C 與 R 對調 ⇒ 不多報刪除" ((Test-Line $r.Out '  只有 git 狀態改變（C  → R ）  a2.txt') -and (Test-Has $r.Out '新增 0、修改 0、刪除 0、其他 2')) $r.Ctx
+  $r = Invoke-Sut @{ Dir = (New-Copies "mv5"); Worker = "$gitIn g('mv','a3.txt','a4.txt'); g('rm','-q','-f','a2.txt');" }
+  Check "B36 搬一份、刪另一份 ⇒ 只列被刪的" ((Test-Line $r.Out '  刪除  a2.txt') -and (Test-Has $r.Out '新增 0、修改 0、刪除 1、其他 1')) $r.Ctx
+  $r = Invoke-Sut @{ Dir = (New-Copies "mv6"); Worker = "$gitIn g('mv','a2.txt','a4.txt'); g('rm','-q','-f','a3.txt');" }
+  Check "B37 反過來也不指錯" ((Test-Line $r.Out '  刪除  a3.txt') -and (Test-Has $r.Out '新增 0、修改 0、刪除 1、其他 1')) $r.Ctx
+  $r = Invoke-Sut @{ Dir = (New-Copies "mv7" 2); Worker = "$gitIn g('mv','a2.txt','a4.txt'); g('rm','-q','-f','a3.txt');" }
+  Check "B38 兩份大小時間都相同、分不出來 ⇒ 都列" ((Test-Line $r.Out '  刪除  a2.txt') -and (Test-Line $r.Out '  刪除  a3.txt') -and (Test-Has $r.Out '新增 0、修改 0、刪除 2、其他 1')) $r.Ctx
+  $d = New-Repo "mv8"; Invoke-Git $d mv a.txt x.txt; Invoke-Git $d mv b.txt y.txt
+  $r = Invoke-Sut @{ Dir = $d; Worker = "$gitIn g('mv','y.txt','z.txt'); g('mv','x.txt','y.txt');" }
+  Check "B39 連續更名、接手舊檔名 ⇒ 沒有檔案消失就不列刪除" ((Test-Line $r.Out '  更名或複製  a.txt → y.txt') -and (Test-Has $r.Out '新增 0、修改 0、刪除 0、其他 2')) $r.Ctx
+  $d = New-Repo "mv9"; Write-Utf8 (Join-Path $d "a2.txt") "one`n"; Invoke-Git $d add a2.txt
+  $r = Invoke-Sut @{ Dir = $d; Worker = "$gitIn g('rm','-q','a.txt');" }
+  Check "B40 乾淨的來源被刪、複本早就在 ⇒ 列出刪除" ((Test-Line $r.Out '  刪除  a.txt') -and (Test-Has $r.Out '新增 0、修改 0、刪除 1、其他 1')) $r.Ctx
+  $d = New-Repo "mv10"; [System.IO.File]::Move((Join-Path $d "a.txt"), (Join-Path $d "a2.txt"))
+  $r = Invoke-Sut @{ Dir = $d; Worker = "$gitIn g('add','-A');" }
+  Check "B41 派工前就搬好、worker 只 git add ⇒ 只說狀態改變" ((Test-Line $r.Out '  只有 git 狀態改變（?? → R ）  a2.txt') -and (Test-Has $r.Out '新增 0、修改 0、刪除 0、其他 1')) $r.Ctx
+  $d = New-Repo "mv11"; Write-Utf8 (Join-Path $d "a.txt") "one`nmine`n"
+  $r = Invoke-Sut @{ Dir = $d; Worker = "$gitIn g('mv','a.txt','a2.txt'); fs.appendFileSync('a2.txt','more\n');" }
+  Check "B42 更名後又改內容、認不出來 ⇒ 更名與刪除都列" ((Test-Line $r.Out '  更名或複製  a.txt → a2.txt') -and (Test-Line $r.Out '  刪除  a.txt')) $r.Ctx
+  $d = New-Repo "mv12"; Invoke-Git $d config status.renames copies; Write-Utf8 (Join-Path $d "a2.txt") "one`n"; Invoke-Git $d add a2.txt
+  $r = Invoke-Sut @{ Dir = $d; Worker = "$gitIn g('mv','a.txt','a1.txt');" }
+  Check "B43 乾淨的來源被改名、另有早就在的複本 ⇒ 不另外算刪除" ((Test-Line $r.Out '  更名或複製  a.txt → a1.txt') -and (Test-Has $r.Out '新增 0、修改 0、刪除 0、其他 2')) $r.Ctx
+  $d = New-Repo "mv13"; Write-Utf8 (Join-Path $d "a.txt") "one`nmine`n"
+  $r = Invoke-Sut @{ Dir = $d; Worker = "$gitIn g('mv','a.txt','A.txt');" }
+  Check "B44 只差大小寫的更名 ⇒ 列出更名，不算刪除" ((Test-Line $r.Out '  更名或複製  a.txt → A.txt') -and (Test-Has $r.Out '新增 0、修改 0、刪除 0、其他 1')) $r.Ctx
+  # 大小與時間都相同、但不相干的兩個檔（例如同一包解壓出來的）。
+  $d = New-Repo "mv14"; Write-Utf8 (Join-Path $d "u.txt") "two`n"
+  foreach ($f in @('a.txt', 'u.txt')) { [System.IO.File]::SetLastWriteTimeUtc((Join-Path $d $f), [datetime]::new(2026, 1, 1, 1, 1, 0, [System.DateTimeKind]::Utc)) }
+  Invoke-Git $d add u.txt
+  $r = Invoke-Sut @{ Dir = $d; Worker = "$gitIn g('mv','a.txt','a2.txt'); g('rm','-q','-f','u.txt');" }
+  Check "B45 來源對不上 ⇒ 不當成被搬走，列出刪除" ((Test-Line $r.Out '  刪除  u.txt') -and (Test-Has $r.Out '新增 0、修改 0、刪除 1、其他 1')) $r.Ctx
+  # 更名後又刪掉：原檔名與中間檔名各一筆，和 macOS 相同。
+  $r = Invoke-Sut @{ Dir = (New-Repo "mv15"); Worker = "$gitIn g('mv','a.txt','a2.txt'); fs.unlinkSync('a2.txt');" }
+  Check "B46 乾淨的檔更名後又刪掉 ⇒ 也列出原檔名" ((Test-Line $r.Out '  刪除  a.txt') -and (Test-Line $r.Out '  刪除  a2.txt（由 a.txt 更名而來）') -and (Test-Has $r.Out '新增 0、修改 0、刪除 2')) $r.Ctx
+  $d = New-Repo "mv16"; Write-Utf8 (Join-Path $d "a2.txt") "one`n"; Invoke-Git $d add a2.txt
+  $r = Invoke-Sut @{ Dir = $d; Worker = "$gitIn g('rm','-q','a.txt'); fs.unlinkSync('a2.txt');" }
+  Check "B47 來源與早就在的複本都被刪 ⇒ 刪除 2" ((Test-Line $r.Out '  刪除  a.txt') -and (Test-Has $r.Out '新增 0、修改 0、刪除 2')) $r.Ctx
+  # 更名走之後重建的同名檔，大小與時間剛好和更名後的檔相同。
+  $d = New-Repo "mv17"; Invoke-Git $d config status.renames copies; Invoke-Git $d mv a.txt a2.txt; Write-Utf8 (Join-Path $d "a.txt") "new`n"
+  foreach ($f in @('a.txt', 'a2.txt')) { [System.IO.File]::SetLastWriteTimeUtc((Join-Path $d $f), [datetime]::new(2026, 1, 1, 1, 1, 0, [System.DateTimeKind]::Utc)) }
+  $r = Invoke-Sut @{ Dir = $d; Worker = "$gitIn fs.copyFileSync('a2.txt','a1.txt'); const t=new Date(Date.UTC(2026,0,1,1,1,0)); fs.utimesSync('a1.txt',t,t); g('add','a1.txt'); fs.unlinkSync('a.txt');" }
+  Check "B48 同名的未追蹤檔不當成被搬走，列出刪除" (Test-Line $r.Out '  刪除  a.txt') $r.Ctx
+  # 看起來一樣、Unicode 組成不同的兩個檔名：搬走一個、刪掉另一個。
+  $d = New-Repo "mv18"; $nfc = [string][char]0x00E5 + '.txt'; $nfd = 'a' + [char]0x030A + '.txt'
+  Write-Utf8 (Join-Path $d $nfc) "one more`n"; Invoke-Git $d add -A; Invoke-Git $d commit -q -m more; Write-Utf8 (Join-Path $d $nfc) "one more`nmine`n"; Write-Utf8 (Join-Path $d $nfd) "other`n"
+  $r = Invoke-Sut @{ Dir = $d; Worker = "$gitIn g('mv','\u00e5.txt','moved.txt'); fs.unlinkSync('a\u030a.txt');" }
+  Check "B49 Unicode 組成不同的檔名不混為一談 ⇒ 列出刪除" (Test-Has $r.Out '新增 0、修改 0、刪除 1、其他 1') $r.Ctx
+
   # 只移出索引：status 對同一個檔列兩筆（D 與 ??），檔案還在。被忽略的檔只有 D 那一筆。
   $dX = New-Dir "uncache"; foreach ($f in @('a.txt', 'b.txt', 'c.log')) { Write-Utf8 (Join-Path $dX $f) "one`n" }
   Write-Utf8 (Join-Path $dX ".gitignore") "*.log`n"
@@ -574,7 +648,7 @@ fs.writeFileSync('.gitattributes', '* filter=\n');
   foreach ($h in $hits) { Stop-Process -Id $h.ProcessId -Force -ErrorAction SilentlyContinue }   # 都是本測試啟動的 stub（檔名含本次隨機碼）
 
   # 案數守衛：只證明沒少跑案。
-  $expected = 110
+  $expected = 128
   $ran = $script:pass + $script:fail
   Check "案數守衛：實跑 $expected 案" ($ran -eq $expected) ("實跑=" + $ran)
 }
