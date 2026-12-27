@@ -287,38 +287,65 @@ function gitBefore(cwd, stateFile, limits) {
   };
 }
 
+// 派工前後的更名：git 的 R／C 是和 HEAD 比，不代表 worker 這次搬了哪一個檔，所以靠檔案本身認——來源對得上，大小與 mtime 也相同。
+// arrived＝這次列成「更名或複製」的目的檔 [來源, st]；vanished＝派工前在、現在不見的檔 [路徑, 派工前的紀錄]。
+// 回傳認得出是被搬走的路徑。同樣條件的檔不見得比出現的多，就分不出哪一個被搬走：都不算，寧可多列刪除。
+function movedPaths(arrived, vanished) {
+  const key = (from, st) => `${from}\0${st[0]}\0${st[1]}`;
+  // p.from：派工前就更名過，這次又改名。未追蹤的檔只是和來源同名，不拿檔名當來源。
+  const keysOf = ([k, p]) => [p.code === '??' ? '' : k, p.from].filter(Boolean).map((from) => key(from, p.st));
+  const count = (keys) => keys.reduce((m, x) => m.set(x, (m.get(x) || 0) + 1), new Map());
+  const here = count(arrived.map(([from, st]) => key(from, st)));
+  const lost = count(vanished.flatMap(keysOf));
+  return new Set(vanished.filter((v) => keysOf(v).some((x) => (here.get(x) || 0) >= lost.get(x))).map(([k]) => k));
+}
+
 function gitAfter(head, limits) {
   if (gitDirOf(head.cwd, limits) !== head.gitDir) throw new Error('工作目錄的 git 目錄換了，可能是 worker 在裡面 git init；為了安全沒有對它跑 git status');
   const s = gitScan(head.cwd, head.root, limits);
-  const before = new Map(head.files);
+  const had = new Map(head.files);
+  const before = new Map(had);
   const d = newDiff();
   if (s.head !== head.head) {
     d.other.push(['HEAD 改變', `${head.head || NO_HEAD} → ${s.head || NO_HEAD}`]);
     if (s.head) d.hints.push(`HEAD 變了，commit 裡的變動不算在上面的數字：${head.head ? `用 git diff --stat ${head.head} ${s.head} 看` : '派工前還沒有 commit，用 git log --stat 看'}。`);
   }
   const movedFrom = new Set(head.files.map(([, p]) => p.from)); // 派工前就已更名：舊檔名本來就不在了
-  const movedAway = new Set(); // 這次派工才更名的來源；派工前就有的更名不算，也不算更名後又刪掉的，那個檔真的沒了
+  const isGone = (k) => look(path.join(head.root, k)).state === 'gone';
+  const arrived = [];
+  const cleanLost = new Set(); // 派工前沒有修改（不在 status 裡）、這次不見了的更名來源
+  const noteSource = (from) => { if (from && !had.has(from) && !movedFrom.has(from) && isGone(from)) cleanLost.add(from); };
   for (const [k, f] of s.files) {
     const p = before.get(k);
     before.delete(k);
-    if (f.from && f.code.includes('R') && f.state !== 'gone' && !(p && p.from === f.from)) movedAway.add(f.from);
     if (!p && f.state === 'gone' && movedFrom.has(k)) continue;
     // 派工前列過的看檔案在不在就好，狀態碼不一定有 D（合併衝突中的 UU 被刪掉仍是 UU）。
-    if (f.state === 'gone' && (p ? p.state !== 'gone' : f.code.includes('D'))) { d.del.push(k); continue; }
-    if (p && (p.from === f.from || !f.from)) { // 派工前就列在 status 的檔：看檔案本身有沒有動，不看狀態碼
-      const c = p.st && f.st ? changed(p.st, f.st) : p.state !== f.state && 'mod';
+    if (f.state === 'gone' && (p ? p.state !== 'gone' : f.code.includes('D'))) {
+      d.del.push(k);
+      noteSource(f.from); // 更名後又刪掉：派工前就在的是原檔名
+      continue;
+    }
+    const c = p && (p.st && f.st ? changed(p.st, f.st) : p.state !== f.state && 'mod');
+    if (p && (c !== 'mod' || p.from === f.from || !f.from)) { // 派工前就列在 status 的檔：看檔案本身有沒有動，不看狀態碼
+      if (c !== 'mod') noteSource(f.from); // 檔案沒動，git 卻改說它是某個檔更名來的：是那個來源這次不見了
       if (c === 'mod') d.modDirty.push(k);
       else if (p.code !== f.code) d.other.push([`只有 git 狀態改變（${p.code} → ${f.code}）`, k]); // 例如被 git add：不說成修改
       else if (c) d.meta.push(k);
     } else if (f.code.includes('+')) d.other.push([`git 狀態 ${f.code}（索引裡已刪除，檔案還在）`, k]);
-    else if (f.from) d.other.push(['更名或複製', `${f.from} → ${k}`]);
-    else if (/[?A]/.test(f.code)) d.add.push(k);
+    else if (f.from) {
+      d.other.push(['更名或複製', `${f.from} → ${k}`]);
+      if (f.st) arrived.push([f.from, f.st]);
+    } else if (/[?A]/.test(f.code)) d.add.push(k);
     else d.mod.push(k);
   }
+  const arrivedFrom = new Set(arrived.map(([from]) => from));
+  for (const from of cleanLost) if (!arrivedFrom.has(from)) d.del.push(from); // 有新的目的檔時，上面已列成更名
+  const moved = movedPaths(arrived, arrived.length ? [...before].filter(([k, p]) => p.st && isGone(k)) : []);
+  const sources = new Set([...s.files.values()].map((f) => f.from));
   for (const [k, p] of before) { // 派工前列在 status、現在沒有了
     const now = look(path.join(head.root, k));
-    // 上面已列成更名的來源，或派工前更名過、這次又改名的中間檔名：不另外算成刪除。派工前未追蹤的檔只是和來源同名，照樣算。
-    if (now.state === 'gone' && ((p.code !== '??' && movedAway.has(k)) || (p.from && movedAway.has(p.from)))) continue;
+    if (moved.has(k)) continue; // 上面已列成更名
+    if (now.state === 'gone' && p.state === 'gone' && (sources.has(k) || (p.from && sources.has(p.from)))) continue; // 派工前就不在了，這次只是 git 把它認成更名的來源
     const wrote = now.st && (!p.st || changed(p.st, now.st) === 'mod') ? '；派工期間被寫過' : '';
     if (now.state === 'gone' && p.state !== 'gone') d.del.push(k);
     else if (now.state === 'unreadable') d.other.push(['結果不明（收工後讀不到）', k]);
