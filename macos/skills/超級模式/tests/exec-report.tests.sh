@@ -379,6 +379,108 @@ chk   "H29 前置：一筆複製、一筆更名"             "$(git -C "$B" stat
 WORKER='git rm -qf a2.txt'
 run "$B" -q
 line  "H30 派工前就有的更名不遮住另一份的刪除"       "$OUT" "  刪除  a2.txt"
+# git 的 R／C 是和 HEAD 比，不代表 worker 搬了哪一個檔：下面各案都靠檔案本身的大小與時間來認。
+newrepo oldcopy   # 派工前已有一份暫存的舊複本，沒 commit 的內容只在 a.txt
+cp "$B/a.txt" "$B/a2.txt"; g add a2.txt; echo mine >> "$B/a.txt"
+WORKER='rm a.txt; git add -A'
+run "$B" -q
+chk   "H31 前置：git 把它說成更名"             "$(git -C "$B" status --porcelain)" "R  a.txt -> a2.txt"
+line  "H32 沒 commit 的內容被刪 ⇒ 列出刪除"      "$OUT" "  刪除  a.txt"
+line  "H33 沒動過的複本只說狀態改變"             "$OUT" "  只有 git 狀態改變（A  → R ）  a2.txt"
+hasnt "H34 不說成這次更名"                    "$OUT" "更名或複製"
+newrepo recreated   # 移出 git 後又重建：status 對同一個檔列兩筆（D 與 ??）
+g rm -q a.txt; echo local > "$B/a.txt"
+WORKER='git show HEAD:a.txt > a2.txt; git add a2.txt; rm a.txt'
+run "$B" -q
+line  "H35 移出 git 後重建的檔被刪 ⇒ 列出刪除"    "$OUT" "  刪除  a.txt"
+newrepo twocopies; g config status.renames true   # 預設值：一筆更名、一筆新增
+cp "$B/a.txt" "$B/a2.txt"; cp "$B/a.txt" "$B/a3.txt"; g rm -q a.txt; g add a2.txt a3.txt
+WORKER='git rm -qf a2.txt'
+run "$B" -q
+line  "H36 更名的那一份被刪 ⇒ 列出刪除"          "$OUT" "  刪除  a2.txt"
+has   "H37 另一份沒動，不說成更名"              "$OUT" "新增 0、修改 0、刪除 1、其他 1"
+hasnt "H38 另一份不說成更名"                  "$OUT" "更名或複製"
+copies() { # copies <名稱>：派工前 C a→a2、R a→a3，兩份時間不同
+  newrepo "$1"; g config status.renames copies
+  cp "$B/a.txt" "$B/a2.txt"; cp "$B/a.txt" "$B/a3.txt"; touch -t 202601010101 "$B/a2.txt"; touch -t 202601010202 "$B/a3.txt"
+  g rm -q a.txt; g add a2.txt a3.txt
+}
+copies purerename
+WORKER='git mv a3.txt a1.txt'
+run "$B" -q
+has   "H39 前置：沒動的那份從 C 變成 R"          "$(git -C "$B" status --porcelain)" "R  a.txt -> a2.txt"
+has   "H40 只是改名 ⇒ 不多報刪除"              "$OUT" "新增 0、修改 0、刪除 0、其他 2"
+copies movethree
+WORKER='git mv a3.txt a4.txt; git rm -qf a2.txt'
+run "$B" -q
+line  "H41 搬一份、刪另一份 ⇒ 列出被刪的"         "$OUT" "  刪除  a2.txt"
+hasnt "H42 被搬走的不算刪除"                  "$OUT" "  刪除  a3.txt"
+copies movetwo
+WORKER='git mv a2.txt a4.txt; git rm -qf a3.txt'
+run "$B" -q
+line  "H43 反過來也不指錯"                    "$OUT" "  刪除  a3.txt"
+hasnt "H44 反過來被搬走的不算刪除"              "$OUT" "  刪除  a2.txt"
+copies lookalike; touch -t 202601010202 "$B/a2.txt"
+WORKER='git mv a2.txt a4.txt; git rm -qf a3.txt'
+run "$B" -q
+has   "H45 兩份大小時間都相同、分不出來 ⇒ 都列"    "$OUT" "新增 0、修改 0、刪除 2、其他 1"
+newrepo reused   # 連續更名，目的檔名派工前被另一個檔用著
+seq 1 20 > "$B/b.txt"; g commit -qam seq; g mv a.txt x.txt; g mv b.txt y.txt
+WORKER='git mv y.txt z.txt; git mv x.txt y.txt'
+run "$B" -q
+line  "H46 接手舊檔名的更名"                  "$OUT" "  更名或複製  a.txt → y.txt"
+has   "H47 沒有檔案消失 ⇒ 刪除是 0"            "$OUT" "新增 0、修改 0、刪除 0、其他 2"
+newrepo cleansource   # 來源派工前沒有修改，不在 status 裡
+cp "$B/a.txt" "$B/a2.txt"; g add a2.txt
+WORKER='git rm -q a.txt'
+run "$B" -q
+line  "H48 乾淨的來源被刪、複本早就在 ⇒ 列出刪除"   "$OUT" "  刪除  a.txt"
+has   "H49 只算一筆刪除"                    "$OUT" "新增 0、修改 0、刪除 1、其他 1"
+newrepo usermoved   # 使用者自己搬了檔，還沒 git add
+mv "$B/a.txt" "$B/a2.txt"
+WORKER='git add -A'
+run "$B" -q
+line  "H50 派工前就搬好、worker 只 git add ⇒ 只說狀態改變" "$OUT" "  只有 git 狀態改變（?? → R ）  a2.txt"
+has   "H51 不說成這次更名或刪除"               "$OUT" "新增 0、修改 0、刪除 0、其他 1"
+newrepo moveedit   # 更名後又改內容：認不出是同一個檔，寧可多列
+echo mine >> "$B/a.txt"
+WORKER='git mv a.txt a2.txt; echo more >> a2.txt'
+run "$B" -q
+line  "H52 更名照列"                       "$OUT" "  更名或複製  a.txt → a2.txt"
+line  "H53 對不上的來源也列刪除"               "$OUT" "  刪除  a.txt"
+newrepo cleangone
+WORKER='git mv a.txt a2.txt; rm a2.txt'
+run "$B" -q
+line  "H54 乾淨的檔更名後又刪掉 ⇒ 也列出原檔名"     "$OUT" "  刪除  a.txt"
+has   "H60 原檔名與中間檔名各一筆"              "$OUT" "新增 0、修改 0、刪除 2"
+newrepo cleancopies; g config status.renames copies   # 乾淨的來源被改名，另有一份早就在的複本
+cp "$B/a.txt" "$B/a2.txt"; g add a2.txt
+WORKER='git mv a.txt a1.txt'
+run "$B" -q
+line  "H55 已列成更名"                      "$OUT" "  更名或複製  a.txt → a1.txt"
+has   "H56 不另外算刪除"                    "$OUT" "新增 0、修改 0、刪除 0、其他 2"
+newrepo twins   # 大小與時間都相同、但不相干的兩個檔（例如同一包解壓出來的）
+echo "u.txt one two three" > "$B/u.txt"; touch -t 202601010101 "$B/u.txt" "$B/a.txt"; g add u.txt
+WORKER='git mv a.txt a2.txt; git rm -qf u.txt'
+run "$B" -q
+line  "H57 來源對不上 ⇒ 不當成被搬走，列出刪除"     "$OUT" "  刪除  u.txt"
+newrepo renamedgone   # 派工前已更名的檔被刪，git 改說它是另一個檔更名來的
+cp "$B/a.txt" "$B/b.txt"; g commit -qam same; g mv b.txt d.txt
+WORKER='rm d.txt; git rm -q a.txt'
+run "$B" -q
+chk   "H58 前置：來源換成 a.txt"              "$(git -C "$B" status --porcelain | grep d.txt)" "RD a.txt -> d.txt"
+line  "H59 a.txt 的刪除也列出來"              "$OUT" "  刪除  a.txt"
+newrepo bothgone   # 來源與早就在的複本都被刪
+cp "$B/a.txt" "$B/a2.txt"; g add a2.txt
+WORKER='git rm -q a.txt; rm a2.txt'
+run "$B" -q
+has   "H61 兩個檔都不見 ⇒ 刪除 2"             "$OUT" "新增 0、修改 0、刪除 2"
+newrepo sametime; g config status.renames copies   # 更名走之後重建的同名檔，大小與時間剛好和更名後的檔相同
+g mv a.txt a2.txt; echo "a.txt six two three" > "$B/a.txt"; touch -r "$B/a2.txt" "$B/a.txt"
+chk   "H62 前置：大小相同"                   "$(stat -f %z "$B/a.txt")" "$(stat -f %z "$B/a2.txt")"
+WORKER='cp -p a2.txt a1.txt; git add a1.txt; rm a.txt'
+run "$B" -q
+line  "H63 同名的未追蹤檔不當成被搬走，列出刪除"     "$OUT" "  刪除  a.txt"
 
 echo "§S 收工後的 git 在沙箱外跑，不得執行 worker 埋的指令"
 # 大小相同、時間不同：git status 才會去讀內容、跑 filter。
@@ -757,7 +859,7 @@ line  "F17 用留下的基準補做比對：新增"            "$RECOVER" "  新
 line  "F18 也看得到刪除"                      "$RECOVER" "  刪除  during.txt"
 pgrep -f "$LEAF" | while read -r pid; do kill "$pid" 2>/dev/null; done   # 都是本測試啟動的 stub（檔名含本次隨機碼）
 
-EXPECTED_CHECKS=302   # 只證明「沒少跑案」，不證明案子有牙齒
+EXPECTED_CHECKS=335   # 只證明「沒少跑案」，不證明案子有牙齒
 total=$((pass+fail))
 if [ "$total" -ne "$EXPECTED_CHECKS" ]; then no "案數守衛" "實跑 ${total}，預期 ${EXPECTED_CHECKS}"; fi
 echo "exec-report.tests: pass=${pass} fail=${fail}"
