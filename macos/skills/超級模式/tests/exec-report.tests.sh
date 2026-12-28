@@ -563,6 +563,27 @@ WORKER='git rm -qf a2.txt; cp -p a3.txt a1.txt; git add a1.txt'
 run "$B" -q
 line  "H76 前置：新檔列成更名或複製"             "$OUT" "  更名或複製  a.txt → a1.txt"
 line  "H77 不是同一個檔就不當成被搬走 ⇒ 列出刪除"   "$OUT" "  刪除  a2.txt"
+copies moveandcover; touch -t 202601010202 "$B/a2.txt"   # 大小時間都相同的兩份：一份搬走，另一份被別的檔蓋掉
+WORKER='git mv a2.txt z.txt; git mv -f b.txt a3.txt'
+run "$B" -q
+line  "H89 被蓋掉的列修改"                     "$OUT" "  修改  a3.txt（派工前就有未提交的變更；原內容可能被更名來的檔蓋掉）"
+has   "H90 被搬走的那一份不誤報刪除"             "$OUT" "新增 0、修改 1、刪除 0、其他 2"
+newrepo uncachesub; mkdir "$B/sub"; gitlink 1; g commit -m sub   # 只把 submodule 移出索引：派工前在索引裡，收工後不在，資料夾還在
+WORKER='git rm -q --cached sub'
+run "$B" -q
+chk   "H91 前置：狀態碼有 D"                  "$(git -C "$B" status --porcelain)" "D  sub"
+has   "H92 資料夾還在 ⇒ 不說成刪除"             "$OUT" "新增 0、修改 1、刪除 0"
+has   "H93 仍說明沒看 submodule 的內容"         "$OUT" "巢狀 repo／submodule 的內容：sub"
+g reset -q
+WORKER='git rm -q --cached sub; rmdir sub'
+run "$B" -q
+line  "H94 對照：資料夾也刪了 ⇒ 刪除"            "$OUT" "  刪除  sub"
+newrepo oldbase   # 更新前就派出去的工作：舊版留下的基準沒有 submodule 清單，收工一樣要比得出來
+report_js="$(dirname "$SUT")/../lib/exec-report.js"
+node "$report_js" before "$B" yes "$root/oldbase.st" "$root/oldbase.log"
+node -e 'const fs=require("fs"),f=process.argv[1],o=JSON.parse(fs.readFileSync(f));delete o.subs;fs.writeFileSync(f,JSON.stringify(o))' "$root/oldbase.st.head"
+rm "$B/a.txt"
+line  "H95 讀得懂沒有 submodule 清單的舊基準"      "$(node "$report_js" after "$root/oldbase.st" "$root/oldbase.log" 2>&1)" "  刪除  a.txt"
 
 echo "§S 收工後的 git 在沙箱外跑，不得執行 worker 埋的指令"
 # 大小相同、時間不同：git status 才會去讀內容、跑 filter。
@@ -941,7 +962,7 @@ line  "F17 用留下的基準補做比對：新增"            "$RECOVER" "  新
 line  "F18 也看得到刪除"                      "$RECOVER" "  刪除  during.txt"
 pgrep -f "$LEAF" | while read -r pid; do kill "$pid" 2>/dev/null; done   # 都是本測試啟動的 stub（檔名含本次隨機碼）
 
-EXPECTED_CHECKS=360   # 只證明「沒少跑案」，不證明案子有牙齒
+EXPECTED_CHECKS=367   # 只證明「沒少跑案」，不證明案子有牙齒
 total=$((pass+fail))
 if [ "$total" -ne "$EXPECTED_CHECKS" ]; then no "案數守衛" "實跑 ${total}，預期 ${EXPECTED_CHECKS}"; fi
 echo "exec-report.tests: pass=${pass} fail=${fail}"
