@@ -71,10 +71,18 @@ const CODEX_CALL_RE = /^\s*(?:&\s*)?(?:"(?:[^"\u201c-\u201e`$\r\n]|\$(?!\())*|'[
 // `| Select-Object -First N` 會在鑄證前截斷腳本，`| ForEach-Object {…}` 能跑任意指令。
 const CODEX_SAFE_TAIL_RE = /(?:\|\s*(?:Out-String(?:\s+-Width\s+\d+)?|Out-Host|(?:Select-Object|select)\s+-Last\s+\d+|tail\s+(?:-n\s*)?-?\d+)|[;\r\n]\s*(?:(?:echo|Write-Output|Write-Host)\s+)?(?:"[\w .:=-]*\$(?:LASTEXITCODE|\?)"|\$(?:LASTEXITCODE|\?)))\s*$/i;
 
+// git 動詞規則，DESTRUCTIVE 與 CONSUMING 共用：git 與動詞之間可以夾全域選項（git -C dir push、git --no-pager commit）。帶 /i，-C 也涵蓋 -c。
+// 每種寫法只有一種切法才不會指數回溯：分隔是空白或一個 =，值的三種開頭互斥。次數上限讓一長串 -C git 不會變平方成本，
+// 超過上限只是少認一次收尾，仍然要憑證。動詞後面不得接連字號：merge-base、commit-graph 是別的子指令。
+function gitVerbRe(verbs) {
+  const opts = String.raw`(?:(?:(?:-C|--git-dir|--work-tree)(?:\s+|=)(?:"[^"]*"|'[^']*'|[^\s"']\S*)|--no-pager)\s+){0,64}`;
+  return new RegExp(String.raw`\bgit\s+${opts}(?:${verbs})\b(?!-)`, "i");
+}
+
 // 破壞性/不可逆指令（兩種 shell 混列）。default-deny 才是主網；這份清單的用途是
 // (1) 判斷「收尾動作」要不要消耗憑證 (2) 檢查 codex 腳本呼叫的參數尾巴沒夾帶壞事。
 const DESTRUCTIVE = [
-  /\bgit\s+(commit|push|merge|rebase|reset|clean|restore|revert|cherry-pick|checkout|switch|rm|mv|am|apply|filter-branch|prune)\b/i,
+  gitVerbRe("commit|push|merge|rebase|reset|clean|restore|revert|cherry-pick|checkout|switch|rm|mv|am|apply|filter-branch|prune"),
   /(^|[;&|(]\s*)(rm|del|erase|rmdir|rd|mv|move|ren|rename|mklink)\b/i,
   /\b(Remove-Item|Move-Item|Rename-Item|Copy-Item|Set-Content|Add-Content|Clear-Content|Out-File|New-Item|Set-ItemProperty|New-ItemProperty|Remove-ItemProperty|Stop-Process|Stop-Service|Restart-Service|Set-Service|Set-ExecutionPolicy|Install-Module|Uninstall-Module|Start-Process)\b/i,
   /\bsed\s+(-\w+\s+)*(-i|--in-place)\b/i,
@@ -83,6 +91,7 @@ const DESTRUCTIVE = [
   /\bpip3?\s+(install|uninstall)\b/i,
   /\bconda\s+(install|remove|update|create)\b/i,
   /\bcargo\s+(publish|install)\b/i,
+  /\b(uv|poetry)\s+publish\b|\btwine\s+upload\b/i,
   /\bgo\s+install\b/i,
   /\bgh\s+(pr\s+(create|merge|close|edit)|issue\s+(create|edit|close)|release\s+(create|delete|edit|upload|delete-asset)|repo\s+(create|delete|edit))\b/i,
   /\bgh\s+api\b[^;|&]*(-X|--method)\s+(POST|PUT|PATCH|DELETE)/i,
@@ -96,22 +105,25 @@ const DESTRUCTIVE = [
 
 // 收尾/發佈型動作：放行後把憑證降為只剩 GRACE_MS
 const CONSUMING = [
-  /\bgit\s+(commit|merge|rebase|push)\b/i,
-  /\b(npm|pnpm|yarn|cargo)\s+publish\b/i,
+  gitVerbRe("commit|merge|rebase|push"),
+  /\b(npm|pnpm|yarn|cargo|uv|poetry)\s+publish\b|\btwine\s+upload\b/i,
   /(^|[;&|]\s*)(deploy|netlify|vercel|gh-pages)\b|\bfirebase\s+deploy\b/i,
   /\bterraform\s+apply\b/i,
-  /\bgh\s+pr\s+(create|merge)\b/i,
+  /\bgh\s+(pr\s+(create|merge)|release\s+create)\b/i,
+  /\bdocker\s+push\b/i,
 ];
 
 // 唯讀白名單（逐管線段比對，錨定段首）。git 規則帶 /i，-C 也涵蓋 -c；兩個都列會指數回溯
 const READONLY_SEG = [
-  /^git\s+((-C\s+\S+|--no-pager|--git-dir=\S+)\s+)*(status|log|diff|show|rev-parse|blame|shortlog|describe|grep|ls-files|ls-remote|ls-tree|cat-file|config\s+(--get|--list|-l)\b|stash\s+list|worktree\s+list|reflog|branch(\s+(-a|--all|-l|--list|-v|-vv|--show-current|-r))*\s*$|tag(\s+(-l|--list))?\s*$|remote(\s+(-v|--verbose))?\s*$)/i,
+  // --output 會寫檔（-- 後面的是檔名，不算）；reflog 只收查詢
+  /^git\s+(?!(?:(?!\s--(?:\s|$)).)*\s--output(?=[=\s]|$))((-C\s+\S+|--no-pager|--git-dir=\S+)\s+)*(status|log|diff|show|rev-parse|blame|shortlog|describe|grep|ls-files|ls-remote|ls-tree|cat-file|config\s+(--get|--list|-l)\b|stash\s+(list|show(?=\s|$))|merge-base(?=\s|$)|(--)?version(?=\s|$)|worktree\s+list|reflog(?!\s+(expire|delete|drop|write)(?=\s|$))|branch(\s+(-a|--all|-l|--list|-v|-vv|--show-current|-r))*\s*$|tag(\s+(-l|--list))?\s*$|remote(\s+(-v|--verbose))?\s*$)/i,
   /^(ls|ll|dir|cat|type|head|tail|wc|sort|uniq|cut|tr|nl|stat|du|df|tree|pwd|cd|pushd|popd|echo|printf|date|whoami|hostname|uname|env|printenv|which|where(\.exe)?|findstr|grep|egrep|fgrep|rg|jq|diff|comm|file|less|more|sleep|true)\b/i,
   /^find\b(?!.*(-delete|-exec|-execdir|-ok|-okdir|-fprintf?|-fls|-fprint0))/i,
   /^(node|python3?|ruby|php|perl)\s+(-v|--version)\s*$/i,
   /^npm\s+(view|ls|list|outdated|config\s+get|-v|--version|ping|root|prefix)\b/i,
-  /^(pip3?\s+(list|show|freeze)|conda\s+(list|info)|cargo\s+(check|clippy|tree|metadata)|go\s+(vet|list|env|version)|dotnet\s+--(info|version))\b/i,
-  /^(npm|pnpm|yarn)\s+(run\s+)?(test|lint|typecheck|check)\b/i,
+  /^(pip3?\s+(list|show|freeze)|conda\s+(list|info)|cargo\s+(check|clippy(?!.*\s--fix(?=[=\s]|$))|tree|metadata)|go\s+(vet|list|env(?!.*\s--?[wu](?=[=\s]|$))|version)|dotnet\s+--(info|version))\b/i,
+  // script 名是 lint:fix、format-write 這類，或帶 --fix、-u（更新快照）時會改檔，不算唯讀
+  /^(npm|pnpm|yarn)\s+(run\s+)?(test|lint|typecheck|check)\b(?!\S*[:-](fix|write|update)(?=[\s:]|$))(?!.*\s(--fix|--write|-u|--update|--updateSnapshot)(?=[=\s]|$))/i,
   /^(python3?\s+-m\s+)?pytest\b/i,
   /^cargo\s+test\b/i,
   /^go\s+test\b/i,
