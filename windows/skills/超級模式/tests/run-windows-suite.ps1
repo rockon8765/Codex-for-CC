@@ -94,8 +94,9 @@ $MANIFEST = @(
   @{ Name = 'canonical-alias';        Exe = 'node';        Args = @('canonical-alias.test.js');                 Marker = '(?m)^CANONICAL-ALIAS ([1-9]\d*)/\1\r?$';     TimeoutMs = 120000 }
   # exec-report（2026-12-25）：codex-exec 的派工基準、收工摘要、worker 規則與 -SingleAgent。host 由 -Shell 決定，runner 固定 pwsh；
   # stub codex＋暫存 USERPROFILE（§0 先驗），repo／live 兩種 mode 都安全。
-  @{ Name = 'exec-report-7';          Exe = 'pwsh';        Args = @('exec-report.tests.ps1', '-Shell', 'pwsh');        Marker = '(?m)^exec-report \[pwsh\]: pass=[1-9]\d* fail=0\r?$'; TimeoutMs = 300000 }
-  @{ Name = 'exec-report-51';         Exe = 'pwsh';        Args = @('exec-report.tests.ps1', '-Shell', 'powershell');  Marker = '(?m)^exec-report \[powershell\]: pass=[1-9]\d* fail=0\r?$'; TimeoutMs = 300000 }
+  # 上限 10 分鐘（2026-12-28 從 5 分鐘調高）：維護機並行跑實測最久 276 秒，只剩 24 秒餘裕。
+  @{ Name = 'exec-report-7';          Exe = 'pwsh';        Args = @('exec-report.tests.ps1', '-Shell', 'pwsh');        Marker = '(?m)^exec-report \[pwsh\]: pass=[1-9]\d* fail=0\r?$'; TimeoutMs = 600000 }
+  @{ Name = 'exec-report-51';         Exe = 'pwsh';        Args = @('exec-report.tests.ps1', '-Shell', 'powershell');  Marker = '(?m)^exec-report \[powershell\]: pass=[1-9]\d* fail=0\r?$'; TimeoutMs = 600000 }
   # ⚠️ repo 層級的規則：這支測試**不在 skill payload 內**，live 安裝時根本不存在
   #    （從 ~/.claude/skills/超級模式/tests 往上四層是 %USERPROFILE%，不是 repo 根）。
   #    2026-08-19 我上一輪才修掉「matcher 寫死 --repo 導致 live 必敗」，
