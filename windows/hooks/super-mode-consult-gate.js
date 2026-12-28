@@ -921,7 +921,8 @@ function readOnlyBlocker(cmd, tool) {
   if (/>/.test(c)) return "寫檔重導向 >(引號內的也算)";
   if (tool === "PowerShell" && hasUnsafePowerShellCall(c)) return "PowerShell 腳本區塊或 & (…) 裡的指令";
   const seg = commandSegments(c).find((t) => t && !isReadOnlySegment(t));
-  return seg ? "「" + describeSegment(seg) + "」這一段，它不在唯讀白名單" : "";
+  if (seg) return "「" + describeSegment(seg) + "」這一段，它不在唯讀白名單";
+  return shellCommands(c, tool).some(isExplicitGitWrite) ? "git 會寫入的參數(--output、reflog expire 這類)" : "";
 }
 
 function isReadOnlySegment(seg) {
@@ -1019,6 +1020,64 @@ function stripHarmlessRedirects(cmd, tool) {
 // 2>&1 的 & 才不會被當分隔。唯讀判定與 runner 判定都走這幾步，「哪裡是指令開頭」才不會各有一套。env 前綴也在這裡拿掉。
 function commandSegments(c) {
   return c.replace(/&&|\|\|/g, ";").split(/[;|&\r\n]+/).map((s) => s.trim().replace(/^[&('"\s]+/, "").replace(ENV_PREFIX_RE, ""));
+}
+
+// 上面的切段不辨識引號，git diff -G'puts|printf' --output=x、git reflog "expire" 會漏掉。這裡照 shell 的規則切成指令與引數
+// （去掉引號與註解），只用來找 git 明示會寫入的寫法；找不到不代表唯讀。# 只在字的開頭是註解：fix\ #123 是一個字。
+// PowerShell 的反斜線不跳脫、彎引號也算引號、大括號在字中間也會斷字（${x} 除外）；它的跳脫字元是反引號，出現就不算唯讀，走不到這裡。
+const BASH_LEXER = shellLexer(String.raw`\\[^]|'[^']*'|"(?:\\[^]|[^"\\])*"`, "()", String.raw`'"\\`);
+const POWERSHELL_LEXER = shellLexer(
+  String.raw`\$\{[^}]*\}|['\u2018-\u201b](?:[^'\u2018-\u201b]|['\u2018-\u201b]{2})*['\u2018-\u201b]|["\u201c-\u201e](?:[^"\u201c-\u201e]|["\u201c-\u201e]{2})*["\u201c-\u201e]`,
+  "(){}",
+  String.raw`'"\u2018-\u201e`
+);
+function shellLexer(quoted, brackets, quotes) {
+  const word = String.raw`(?:${quoted}|[^\s;|&${brackets}${quotes}])+`;
+  return { quoted: new RegExp(quoted, "g"), token: new RegExp(String.raw`#[^\r\n]*|[;|&\r\n${brackets}]|${word}`, "g") };
+}
+function shellCommands(c, tool) {
+  const lexer = tool === "PowerShell" ? POWERSHELL_LEXER : BASH_LEXER;
+  let words = [];
+  const commands = [words];
+  const outer = [];
+  for (const t of c.match(lexer.token) || []) {
+    if (/^[({]$/.test(t)) {
+      words.push(""); // 括號本身是外層的一個引數，外層在右括號之後繼續
+      outer.push(words);
+      commands.push((words = []));
+    } else if (/^[)}]$/.test(t) && outer.length) words = outer.pop();
+    else if (/^[;|&\r\n)}]$/.test(t)) commands.push((words = []));
+    else if (t[0] !== "#") words.push(t.replace(lexer.quoted, (q) => (q[0] === "\\" ? q.slice(1) : q.slice(1, -1))));
+  }
+  return commands;
+}
+
+// 後面那個引數是它的值的 git 選項（2026-12-28 以 git 2.56.1 實測，log／diff／show 都吃才列；只有 log 類吃的另列）：
+// --grep '--output' 是搜尋，不是寫檔。
+const GIT_VALUE_OPTIONS = new Set((
+  "-G -S -I -O -l -n --grep --grep-reflog --author --committer --since --until --after --before --since-as-filter --max-age --min-age " +
+  "--max-count --skip --glob --exclude --exclude-hidden --date --encoding --diff-filter --word-diff-regex --line-prefix --src-prefix " +
+  "--dst-prefix --inter-hunk-context --stat-width --stat-name-width --stat-count --stat-graph-width --anchored --ws-error-highlight " +
+  "--find-object --skip-to --rotate-to --output-indicator-new --output-indicator-old --output-indicator-context --diff-algorithm " +
+  "--color-moved-ws --diff-merges --max-depth --ignore-matching-lines"
+).split(" "));
+const GIT_BUNDLED_SEARCH = /^-[abpsuwzDRW]+[GSIO]$/; // -pS 等於 -p -S；其他字母（-ES）不會把下一個引數當成值
+const GIT_LOG_VALUE_OPTION = /^(-L|--decorate-refs(-exclude)?|-q[abpsuwzDRW]*[GSIO])$/; // git diff 遇到這些不吃值，後面的 --output 會寫檔
+function isExplicitGitWrite(words) {
+  const git = /^env(\.exe)?$/i.test(words[0] || "") ? words.slice(words.findIndex((w) => /^git$/i.test(w))) : words;
+  if (!/^git$/i.test(git[0] || "")) return false;
+  let at = 1;
+  while (/^-/.test(git[at] || "")) at += /^-c$/i.test(git[at]) ? 2 : 1; // -C 目錄、-c 設定
+  const sub = git.slice(at, at + 2).join(" ");
+  if (/^grep( |$)/i.test(sub)) return false; // git grep 沒有 --output
+  if (/^reflog (expire|delete|drop|write)$/i.test(sub)) return true;
+  const isLog = /^(log|show|reflog|stash list)( |$)/i.test(sub);
+  const takesValue = (w) => GIT_VALUE_OPTIONS.has(w) || GIT_BUNDLED_SEARCH.test(w) || (isLog && GIT_LOG_VALUE_OPTION.test(w));
+  for (let i = at + 1; i < git.length && git[i] !== "--"; i++) {
+    if (/^--output(=|$)/.test(git[i])) return true;
+    if (takesValue(git[i]) && git[i + 1] !== "--") i++; // git 先找 --，不會把它當成值
+  }
+  return false;
 }
 
 // 接回續行。看工具：PowerShell 是反引號加換行，bash 是反斜線加 LF（接 CRLF 不算）。前面要有空白，才不會把兩個反斜線或

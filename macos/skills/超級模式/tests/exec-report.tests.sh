@@ -568,6 +568,18 @@ WORKER='git mv a2.txt z.txt; git mv -f b.txt a3.txt'
 run "$B" -q
 line  "H89 被蓋掉的列修改"                     "$OUT" "  修改  a3.txt（派工前就有未提交的變更；原內容可能被更名來的檔蓋掉）"
 has   "H90 被搬走的那一份不誤報刪除"             "$OUT" "新增 0、修改 1、刪除 0、其他 2"
+newrepo hardlink; g config status.renames copies   # p、q 是硬連結（同一個 inode），r 是大小時間都相同的另一份
+g mv a.txt p.txt; cp "$B/p.txt" "$B/r.txt"; touch -t 202601010101 "$B/p.txt" "$B/r.txt"; ln "$B/p.txt" "$B/q.txt"; g add -A
+WORKER='mv p.txt u.txt; rm q.txt; cp -p u.txt v.txt; mv b.txt r.txt; git add -A'
+run "$B" -q
+line  "H96 硬連結只搬走一個、另一個刪掉 ⇒ 分不出是哪一個，兩個都列"   "$OUT" "  刪除  p.txt"
+line  "H97 真正刪掉的那一個有列"                "$OUT" "  刪除  q.txt"
+line  "H98 被蓋掉的照樣提醒"                   "$OUT" "  修改  r.txt（派工前就有未提交的變更；原內容可能被更名來的檔蓋掉）"
+newrepo hardlink2; g config status.renames copies
+g mv a.txt p.txt; touch -t 202601010101 "$B/p.txt"; ln "$B/p.txt" "$B/q.txt"; g add -A
+WORKER='mv p.txt u.txt; mv q.txt v.txt; git add -A'
+run "$B" -q
+has   "H99 對照：硬連結兩個都搬走 ⇒ 不誤報刪除"        "$OUT" "新增 0、修改 0、刪除 0、其他 2"
 newrepo uncachesub; mkdir "$B/sub"; gitlink 1; g commit -m sub   # 只把 submodule 移出索引：派工前在索引裡，收工後不在，資料夾還在
 WORKER='git rm -q --cached sub'
 run "$B" -q
@@ -581,7 +593,7 @@ line  "H94 對照：資料夾也刪了 ⇒ 刪除"            "$OUT" "  刪除  
 newrepo oldbase   # 更新前就派出去的工作：舊版留下的基準沒有 submodule 清單，收工一樣要比得出來
 report_js="$(dirname "$SUT")/../lib/exec-report.js"
 node "$report_js" before "$B" yes "$root/oldbase.st" "$root/oldbase.log"
-node -e 'const fs=require("fs"),f=process.argv[1],o=JSON.parse(fs.readFileSync(f));delete o.subs;fs.writeFileSync(f,JSON.stringify(o))' "$root/oldbase.st.head"
+node -e 'const fs=require("fs"),f=process.argv[1],o=JSON.parse(fs.readFileSync(f));delete o.subs;delete o.subIds;fs.writeFileSync(f,JSON.stringify(o))' "$root/oldbase.st.head"
 rm "$B/a.txt"
 line  "H95 讀得懂沒有 submodule 清單的舊基準"      "$(node "$report_js" after "$root/oldbase.st" "$root/oldbase.log" 2>&1)" "  刪除  a.txt"
 
@@ -596,6 +608,34 @@ newrepo super
 g -c protocol.file.allow=always submodule add "$root/subsrc" sub; g commit -m addsub
 WORKER=""; run "$B" -q
 has   "S0 submodule 沒被動過也列進沒比對到"       "$OUT" "巢狀 repo／submodule 的內容：sub"
+super="$B"; newrepo unindexsuper   # 有內容的 submodule 移出索引：status 除了 sub 還多一筆未追蹤的 sub/，是同一個資料夾
+g -c protocol.file.allow=always submodule add "$root/subsrc" sub; g commit -m addsub
+WORKER='git rm -q --cached sub'
+run "$B" -q
+chk   "S30 前置：status 列兩筆"               "$(git -C "$B" status --porcelain | tr '\n' '|')" "D  sub|?? sub/|"
+has   "S31 同一個資料夾不多報新增"              "$OUT" "新增 0、修改 1、刪除 0"
+line  "S32 沒比對到也只列一次"                 "$OUT" "沒比對到：.gitignore 忽略的檔；巢狀 repo／submodule 的內容：sub"
+g reset -q
+WORKER='git rm -q --cached sub; git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm drop'
+run "$B" -q
+chk   "S36 前置：真的 commit 了，status 只剩 sub/"  "$(git -C "$B" log -1 --format=%s) $(git -C "$B" status --porcelain)" "drop ?? sub/"
+line  "S33 連移除都 commit 了 ⇒ 列修改"          "$OUT" "  修改  sub"
+hasnt "S34 也不說成新增"                     "$OUT" "  新增  "
+WORKER='git init -q kid'
+run "$B" -q
+line  "S35 對照：新建的巢狀 repo 照樣是新增"       "$OUT" "  新增  kid/"
+newrepo movedsuper; g -c protocol.file.allow=always submodule add "$root/subsrc" sub; g commit -m addsub
+WORKER='git mv sub moved; git init -q sub'
+run "$B" -q
+line  "S37 submodule 搬走、原路徑新建 repo ⇒ 照樣是新增" "$OUT" "  新增  sub/"
+newrepo norenames; g config status.renames false; g -c protocol.file.allow=always submodule add "$root/subsrc" sub; g commit -m addsub
+run "$B" -q
+line  "S39 關掉更名偵測也一樣"                 "$OUT" "  新增  sub/"
+newrepo gonesuper; g -c protocol.file.allow=always submodule add "$root/subsrc" sub; g commit -m addsub; mv "$B/sub" "$root/gonesub"
+WORKER='git rm -q --cached sub; git init -q sub'
+run "$B" -q
+line  "S38 派工前資料夾就不在了、這次新建 repo ⇒ 新增"  "$OUT" "  新增  sub/"
+B="$super"
 WORKER="cd sub; rm -rf .git; git init -q; git add s.txt; git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm x; $EVIL"
 run "$B" -q
 chk   "S1 submodule 的 .git 被換掉 ⇒ 不執行"      "$RC $(pwned)" "0 safe"
@@ -962,7 +1002,7 @@ line  "F17 用留下的基準補做比對：新增"            "$RECOVER" "  新
 line  "F18 也看得到刪除"                      "$RECOVER" "  刪除  during.txt"
 pgrep -f "$LEAF" | while read -r pid; do kill "$pid" 2>/dev/null; done   # 都是本測試啟動的 stub（檔名含本次隨機碼）
 
-EXPECTED_CHECKS=367   # 只證明「沒少跑案」，不證明案子有牙齒
+EXPECTED_CHECKS=381   # 只證明「沒少跑案」，不證明案子有牙齒
 total=$((pass+fail))
 if [ "$total" -ne "$EXPECTED_CHECKS" ]; then no "案數守衛" "實跑 ${total}，預期 ${EXPECTED_CHECKS}"; fi
 echo "exec-report.tests: pass=${pass} fail=${fail}"

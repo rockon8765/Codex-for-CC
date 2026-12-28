@@ -237,6 +237,15 @@ function Get-SubmodulePaths([string]$git, [string]$top) {
     if ($l.StartsWith('160000 ', [StringComparison]::Ordinal)) { $l.Substring($l.IndexOf([char]9) + 1) }
   }
 }
+# 認得出是不是同一個資料夾：搬移不改建立時間，同名新建的會不同。不在或讀不到就回空字串。
+function Get-DirId([string]$top, [string]$rel) {
+  try {
+    $p = [System.IO.Path]::Combine($top, $rel.Replace('/', '\'))
+    if ([System.IO.Directory]::Exists($p)) { return [string][System.IO.Directory]::GetCreationTimeUtc($p).Ticks }
+  }
+  catch {}   # 5.1 遇到 Windows 不允許的檔名字元會丟例外
+  return ''
+}
 # git 的 HEAD 與 status。逐檔列出未追蹤的檔。Warn＝status 印的警告：讀不到的資料夾（路徑太長、沒有權限）只在這裡看得到，退出碼仍是 0。
 function Get-GitScan([string]$git, [string]$cwd, [string]$top) {
   $h = Invoke-SafeGit $git 'rev-parse --verify -q HEAD' $cwd
@@ -285,6 +294,8 @@ function Get-DirState([string]$cwd, $before) {
           $rootPath = $top.Out.Trim().Replace('/', '\')
           $s = Get-GitScan $git.Source $cwd $rootPath
           $state = @{ Mode = 'git'; Root = $rootPath; Files = $s.Files; Head = $s.Head; Warn = $s.Warn; Skipped = $null; Git = $git.Source; GitDir = (Get-GitDirPath $git.Source $cwd); Subs = @(Get-SubmodulePaths $git.Source $rootPath) }
+          $state.SubIds = New-Object System.Collections.Hashtable ([StringComparer]::Ordinal)
+          foreach ($p in $state.Subs) { $state.SubIds[$p] = Get-DirId $rootPath $p }
         }
       }
       catch { $state = $null }
@@ -393,6 +404,16 @@ function Compare-DirState($b, $a) {
   $cleanLost = & $newSet   # 派工前沒有修改（不在 status 裡）、這次不見了的更名來源
   $subs = & $newSet   # submodule，衝突中的也在內；這次才移出索引的，只有派工前的清單看得到
   foreach ($side in @($b, $a)) { foreach ($p in $side.Subs) { [void]$subs.Add($p) } }
+  # submodule 移出索引後，status 除了 sub 還會多一筆未追蹤的 sub/（裡面有 .git）。還是派工前那個資料夾就不是新增；
+  # 搬走或刪掉後在原路徑新建的，資料夾不同，照樣算新增。
+  $subName = {
+    param($p)
+    if ($p.EndsWith('/', [StringComparison]::Ordinal)) {
+      $sub = $p.Substring(0, $p.Length - 1)
+      if ($b.SubIds -and $b.SubIds[$sub] -and $b.SubIds[$sub] -eq (Get-DirId $b.Root $sub)) { return $sub }
+    }
+    return $p
+  }
   $noteSource = { param($p) if ($p -and -not $b.Files.ContainsKey($p) -and -not $movedFrom.Contains($p) -and -not (& $isThere $p)) { [void]$cleanLost.Add($p) } }
   foreach ($k in $a.Files.PSBase.Keys) {
     $new = $a.Files[$k]
@@ -432,6 +453,10 @@ function Compare-DirState($b, $a) {
       if ($known -and $changed -and $old.Len -ge 0) { $replaced.Add($k) }
     }
     elseif ($unindexed -and -not $known) { $n.Other++; $lines.Add('移出 git 索引，檔案還在  ' + $k) }
+    elseif (-not $known -and (& $subName $k).Length -lt $k.Length) {
+      $sub = & $subName $k
+      if (-not $a.Files.ContainsKey($sub)) { $n.Mod++; $lines.Add('修改  ' + $sub) }   # 連移除都 commit 了，status 只剩這一筆
+    }
     elseif (-not $known -and $new.Code -match '[?A]') { $n.Add++; $lines.Add('新增  ' + $k) }
     else {
       $n.Mod++
@@ -474,7 +499,7 @@ function Compare-DirState($b, $a) {
   if ($b.Mode -eq 'git') {
     $notes.Add('.gitignore 忽略的檔')
     # 巢狀 repo 與 submodule 的內容一律沒看（見 Get-GitScan 上面的安全說明）；在 status 裡只是一個資料夾，看得到的只有狀態碼。
-    $nested = @(@($a.Files.PSBase.Keys | Where-Object { $a.Files[$_].Len -lt 0 -and $a.Files[$_].Code -notmatch 'D|U|AA' }) + @($subs) | Select-Object -Unique)
+    $nested = @(@($a.Files.PSBase.Keys | Where-Object { $a.Files[$_].Len -lt 0 -and $a.Files[$_].Code -notmatch 'D|U|AA' } | ForEach-Object { & $subName $_ }) + @($subs) | Select-Object -Unique)
     if ($nested.Count) { $notes.Add('巢狀 repo／submodule 的內容：' + (@($nested | Select-Object -First 5) -join '、') + $(if ($nested.Count -gt 5) { '…' } else { '' })) }
     $warn = @(@($b.Warn) + @($a.Warn) | Where-Object { $_ } | Select-Object -Unique)
     if ($warn.Count) { $notes.Add('git status 有警告，那些地方可能沒看到：' + (@($warn | Select-Object -First 5 | ForEach-Object { $_.Substring(0, [Math]::Min(200, $_.Length)) }) -join '、') + $(if ($warn.Count -gt 5) { '…' } else { '' })) }

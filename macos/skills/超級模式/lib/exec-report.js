@@ -270,6 +270,9 @@ const NO_HEAD = '（還沒有 commit）';
 // 索引裡的 submodule。沒有變動時不在 status 裡，從索引找；衝突中的也在索引裡。
 const submodules = (top, limits) => git(top, ['ls-files', '-s', '-z'], limits).stdout.split('\0').filter((l) => l.startsWith('160000 ')).map((l) => l.slice(l.indexOf('\t') + 1));
 
+// 認得出是不是同一個資料夾；不在就回空字串。
+const dirId = (top, k) => { try { const s = fs.lstatSync(path.join(top, k)); return s.isDirectory() ? `${s.dev}:${s.ino}` : ''; } catch { return ''; } };
+
 function gitBefore(cwd, stateFile, limits) {
   const top = git(cwd, ['rev-parse', '--show-toplevel'], limits).stdout.replace(/\n$/, '');
   if (!top) throw new Error('找不到工作樹');
@@ -277,7 +280,8 @@ function gitBefore(cwd, stateFile, limits) {
   // 整個工作目錄都被 .gitignore 忽略時，git status 什麼都看不到，改用檔案清單。
   if (git(cwd, ['check-ignore', '.'], limits).status === 0) return { why: '工作目錄被 .gitignore 忽略' };
   const s = gitScan(cwd, top, limits);
-  const head = { mode: 'git', root: top, cwd, gitDir: gitDirOf(cwd, limits), head: s.head, files: [...s.files], subs: submodules(top, limits), warn: s.warn };
+  const subs = submodules(top, limits);
+  const head = { mode: 'git', root: top, cwd, gitDir: gitDirOf(cwd, limits), head: s.head, files: [...s.files], subs, subIds: subs.map((k) => [k, dirId(top, k)]), warn: s.warn };
   fs.writeFileSync(`${stateFile}.head`, JSON.stringify(head), { mode: 0o600 });
   const more = s.files.size - limits.baseline;
   return {
@@ -297,10 +301,13 @@ function movedPaths(arrived, vanished) {
   const key = (from, st) => `${from}\0${st[0]}\0${st[1]}`;
   // p.from：派工前就更名過，這次又改名。未追蹤的檔只是和來源同名，不拿檔名當來源。
   const keysOf = ([k, p]) => [p.code === '??' ? '' : k, p.from].filter(Boolean).map((from) => key(from, p.st));
-  const here = new Map(); // key → 出現的檔的 inode
-  for (const [from, f] of arrived) here.set(key(from, f.st), [...(here.get(key(from, f.st)) || []), f.ino]);
-  const lost = vanished.flatMap(keysOf).reduce((m, x) => m.set(x, (m.get(x) || 0) + 1), new Map());
-  const isMoved = (v) => keysOf(v).some((x) => { const inos = here.get(x) || []; return inos.length >= lost.get(x) && inos.includes(v[1].ino); });
+  // inode 也要對得上。硬連結的幾個路徑共用一個 inode：一個目的檔只能抵一個路徑，不夠抵就分不出是哪一個。
+  const withIno = (x, p) => `${x}\0${p.ino}`;
+  const tally = (list) => list.reduce((m, x) => m.set(x, (m.get(x) || 0) + 1), new Map());
+  const here = tally(arrived.flatMap(([from, f]) => { const x = key(from, f.st); return [x, withIno(x, f)]; }));
+  const lost = tally(vanished.flatMap((v) => keysOf(v).flatMap((x) => [x, withIno(x, v[1])])));
+  const enough = (x) => (here.get(x) || 0) >= lost.get(x);
+  const isMoved = (v) => keysOf(v).some((x) => enough(x) && enough(withIno(x, v[1])));
   return new Set(vanished.filter(isMoved).map(([k]) => k));
 }
 
@@ -320,6 +327,10 @@ function gitAfter(head, limits) {
   const arrived = [];
   const replaced = []; // 派工前就有別的檔、這次被更名來的檔接手的路徑
   const subs = new Set([...(head.subs || []), ...submodules(head.root, limits)]); // 這次才移出索引的，只有派工前的清單看得到；舊版留下的基準沒有這份清單
+  // submodule 移出索引後，status 除了 sub 還會多一筆未追蹤的 sub/（裡面有 .git）。還是派工前那個資料夾就不是新增；
+  // 搬走或刪掉後在原路徑新建的，資料夾不同，照樣算新增。
+  const subIds = new Map(head.subIds || []);
+  const subName = (k) => { const sub = k.slice(0, -1); return k.endsWith('/') && subIds.get(sub) && subIds.get(sub) === dirId(head.root, sub) ? sub : k; };
   const cleanLost = new Set(); // 派工前沒有修改（不在 status 裡）、這次不見了的更名來源
   const noteSource = (from) => { if (from && !had.has(from) && !movedFrom.has(from) && isGone(from)) cleanLost.add(from); };
   for (const [k, f] of s.files) {
@@ -351,6 +362,8 @@ function gitAfter(head, limits) {
       d.other.push(['更名或複製', `${f.from} → ${k}`]);
       if (f.st) arrived.push([f.from, f]);
       if (p && p.st) replaced.push([k, p]);
+    } else if (subName(k) !== k) {
+      if (!s.files.has(subName(k))) d.mod.push(subName(k)); // 連移除都 commit 了，status 只剩這一筆
     } else if (/[?A]/.test(f.code)) d.add.push(k);
     else d.mod.push(k);
   }
@@ -374,7 +387,7 @@ function gitAfter(head, limits) {
   // 搬走後原地改寫、又還原時間的，大小、時間與 inode 都一樣，看不出來。
   if (moved.size) d.notes.push(`認定被搬走的 ${moved.size} 個檔沒比內容：${firstFew([...moved].map(printable))}`);
   // 巢狀 repo 與 submodule 的內容一律沒看（見上面的安全說明）。
-  const nested = new Set([...[...s.files].filter(([, f]) => f.state === 'dir' && !/D|U|AA/.test(f.code)).map(([k]) => k), ...subs]);
+  const nested = new Set([...[...s.files].filter(([, f]) => f.state === 'dir' && !/D|U|AA/.test(f.code)).map(([k]) => subName(k)), ...subs]);
   if (nested.size) d.notes.push(`巢狀 repo／submodule 的內容：${firstFew([...nested].map(printable))}`);
   const warn = [...new Set([...head.warn, ...s.warn])];
   if (warn.length) d.notes.push(`git status 有警告，那些地方可能沒看到：${firstFew(warn.map((w) => printable(w).slice(0, 200)))}`);

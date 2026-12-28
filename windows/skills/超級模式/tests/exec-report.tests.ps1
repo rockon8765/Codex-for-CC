@@ -535,6 +535,25 @@ fs.writeFileSync('.gitattributes', '* filter=evil\n'); fs.writeFileSync('s.txt',
   $r = Invoke-Sut @{ Dir = $dS; Worker = $evilSub }
   Check "S2 submodule 的 .git 被換掉 ⇒ 不執行" (-not (Test-Pwned) -and $r.Code -eq 0 -and $r.Ran -eq 1) $r.Ctx
   Check "S3 指到別的 commit 看得出來，內容仍列進沒比對到（不重複）" ((Test-Line $r.Out '  修改  sub') -and (Test-Line $r.Out '沒比對到：.gitignore 忽略的檔；巢狀 repo／submodule 的內容：sub')) $r.Ctx
+  # 有內容的 submodule 移出索引：status 除了 sub 還多一筆未追蹤的 sub/，是同一個資料夾。
+  $dU = New-Super "super3"
+  $r = Invoke-Sut @{ Dir = $dU; Worker = "$gitIn g('rm','-q','--cached','sub');" }
+  $st = @(& $gitCmd.Source -C $dU status --porcelain) -join '|'
+  Check "S30 有內容的 submodule 移出索引 ⇒ 不多報新增，沒比對到也只列一次" ($st -eq 'D  sub|?? sub/' -and (Test-Has $r.Out '新增 0、修改 1、刪除 0') -and (Test-Line $r.Out '沒比對到：.gitignore 忽略的檔；巢狀 repo／submodule 的內容：sub')) ($r.Ctx + ' st=' + $st)
+  Invoke-Git $dU reset -q
+  $r = Invoke-Sut @{ Dir = $dU; Worker = "$gitIn g('rm','-q','--cached','sub'); g('-c','user.name=t','-c','user.email=t@example.invalid','-c','commit.gpgsign=false','commit','-qm','drop');" }
+  $st = [string](& $gitCmd.Source -C $dU log -1 --format=%s) + ' ' + (@(& $gitCmd.Source -C $dU status --porcelain) -join '|')
+  Check "S31 連移除都 commit 了 ⇒ 列修改，不說成新增" ($st -eq 'drop ?? sub/' -and (Test-Line $r.Out '  修改  sub') -and -not (Test-Has $r.Out '  新增  ')) ($r.Ctx + ' st=' + $st)
+  $r = Invoke-Sut @{ Dir = $dU; Worker = "$gitIn g('init','-q','kid');" }
+  Check "S32 對照：新建的巢狀 repo 照樣是新增" (Test-Line $r.Out '  新增  kid/') $r.Ctx
+  $r = Invoke-Sut @{ Dir = (New-Super "super4"); Worker = "$gitIn g('mv','sub','moved'); g('init','-q','sub');" }
+  Check "S33 submodule 搬走、原路徑新建 repo ⇒ 照樣是新增" (Test-Line $r.Out '  新增  sub/') $r.Ctx
+  $dN = New-Super "super6"; Invoke-Git $dN config status.renames false
+  $r = Invoke-Sut @{ Dir = $dN; Worker = "$gitIn g('mv','sub','moved'); g('init','-q','sub');" }
+  Check "S35 關掉更名偵測也一樣" (Test-Line $r.Out '  新增  sub/') $r.Ctx
+  $dG = New-Super "super5"; Move-Item -LiteralPath (Join-Path $dG "sub") -Destination (Join-Path $root "gonesub")
+  $r = Invoke-Sut @{ Dir = $dG; Worker = "$gitIn g('rm','-q','--cached','sub'); g('init','-q','sub');" }
+  Check "S34 派工前資料夾就不在了、這次新建 repo ⇒ 新增" (Test-Line $r.Out '  新增  sub/') $r.Ctx
   $noSub = New-SutCopy "sut-nosub" 0 $true "--untracked-files=all --ignore-submodules=dirty'" "--untracked-files=all'"
   $r = Invoke-Sut @{ Dir = (New-Super "super2"); Sut = $noSub; Worker = $evilSub }
   Check "S4 對照：拿掉 --ignore-submodules=dirty，S2 的陷阱就會執行" ((Test-Pwned) -and $r.Code -eq 0 -and $r.Ran -eq 1) $r.Ctx
@@ -794,7 +813,7 @@ fs.writeFileSync('.gitattributes', '* filter=\n');
   foreach ($h in $hits) { Stop-Process -Id $h.ProcessId -Force -ErrorAction SilentlyContinue }   # 都是本測試啟動的 stub（檔名含本次隨機碼）
 
   # 案數守衛：只證明沒少跑案。
-  $expected = 177
+  $expected = 183
   $ran = $script:pass + $script:fail
   Check "案數守衛：實跑 $expected 案" ($ran -eq $expected) ("實跑=" + $ran)
 }
