@@ -481,6 +481,88 @@ chk   "H62 前置：大小相同"                   "$(stat -f %z "$B/a.txt")" "
 WORKER='cp -p a2.txt a1.txt; git add a1.txt; rm a.txt'
 run "$B" -q
 line  "H63 同名的未追蹤檔不當成被搬走，列出刪除"     "$OUT" "  刪除  a.txt"
+newrepo overwritten   # 目的檔名派工前被另一個檔用著，而且那個檔沒有搬到別處；搬到別處的對照是 H46、H47
+echo "only copy" > "$B/draft.txt"
+WORKER='rm draft.txt; git mv a.txt draft.txt'
+run "$B" -q
+line  "H64 更名照列"                       "$OUT" "  更名或複製  a.txt → draft.txt"
+line  "H65 未追蹤的檔被更名來的檔蓋掉 ⇒ 另外列出來" "$OUT" "  修改  draft.txt（派工前就有未提交的變更；原內容可能被更名來的檔蓋掉）"
+has   "H66 數字"                          "$OUT" "新增 0、修改 1、刪除 0、其他 1"
+newrepo sameover   # 接手的檔大小與時間剛好和原本的檔相同
+echo "a.txt six two three" > "$B/draft.txt"; touch -t 202601010101 "$B/a.txt" "$B/draft.txt"
+WORKER='rm draft.txt; git mv a.txt draft.txt'
+run "$B" -q
+line  "H79 大小時間都相同也認得出換了檔"           "$OUT" "  修改  draft.txt（派工前就有未提交的變更；原內容可能被更名來的檔蓋掉）"
+gitlink() { g update-index --add --cacheinfo "160000,$(printf "$1%.0s" $(seq 40)),sub"; }
+newrepo workermerge; mkdir "$B/sub"   # worker 自己合併出衝突：檔案派工前是乾淨的；sub 是 submodule，衝突時資料夾還在
+gitlink 1; g commit -m sub; g checkout -b side; echo side > "$B/a.txt"; g add a.txt; gitlink 2; g commit -m side
+g checkout -; echo main > "$B/a.txt"; g add a.txt; gitlink 3; g commit -m main
+WORKER='git -c user.name=t -c user.email=t@example.invalid merge side > /dev/null 2>&1; rm a.txt'
+run "$B" -q
+chk   "H67 前置：兩個都是衝突"                "$(git -C "$B" status --porcelain | tr '\n' '|')" "UU a.txt|UU sub|"
+line  "H68 沒列在基準裡的衝突檔被刪 ⇒ 刪除"       "$OUT" "  刪除  a.txt"
+has   "H69 衝突的 submodule 還在，不說成刪除"    "$OUT" "新增 0、修改 1、刪除 1"
+echo again > "$B/a.txt"
+WORKER='rm a.txt; mkdir a.txt'
+run "$B" -q
+has   "H78 衝突中的檔變成同名資料夾 ⇒ 一樣是刪除"   "$OUT" "新增 0、修改 0、刪除 1"
+subs() { g update-index --add --cacheinfo "160000,$(printf "$2%.0s" $(seq 40)),$1"; }
+newrepo halfsub; mkdir "$B/sub" "$B/sub2"   # 衝突的 submodule，一邊刪掉、一邊改：狀態碼有 D，資料夾還在
+subs sub 1; subs sub2 1; g commit -m sub; g checkout -b side
+echo side > "$B/b.txt"; g add b.txt; subs sub 2; g update-index --force-remove sub2; g commit -m side; mkdir -p "$B/sub2"; g checkout -f -
+echo main > "$B/b.txt"; g add b.txt; subs sub2 3; g update-index --force-remove sub; g commit -m main
+WORKER='git -c user.name=t -c user.email=t@example.invalid merge side > /dev/null 2>&1; mkdir -p sub sub2; rm b.txt; mkdir b.txt'
+run "$B" -q
+chk   "H80 前置：三種衝突"                    "$(git -C "$B" status --porcelain | tr '\n' '|')" "UU b.txt|DU sub|UD sub2|"
+hasnt "H81 submodule 資料夾還在 ⇒ 不說成刪除"     "$OUT" "刪除  sub"
+line  "H82 衝突的檔變成資料夾 ⇒ 刪除"            "$OUT" "  刪除  b.txt"
+chk   "H83 不說成巢狀 repo"                   "$(grep -c '巢狀 repo.*b\.txt' <<< "$OUT")" "0"
+newrepo todir   # 檔案變成同名資料夾
+echo "only copy" > "$B/draft"
+WORKER='rm draft b.txt; mkdir draft b.txt; echo n > b.txt/n'
+run "$B" -q
+line  "H70 未追蹤的檔變成空資料夾 ⇒ 列出刪除"      "$OUT" "  刪除  draft"
+line  "H71 乾淨的檔變成資料夾 ⇒ 列出刪除"         "$OUT" "  刪除  b.txt"
+has   "H72 數字"                          "$OUT" "新增 1、修改 0、刪除 2"
+newrepo rewritten   # 搬走之後原地改寫又還原時間：inode、大小、時間都一樣，看不出來，所以要點名說沒比內容
+g mv a.txt x.txt; echo "a.txt two two three" > "$B/x.txt"; echo "a.txt one two three" > "$B/q.txt"; touch -t 202601010101 "$B/x.txt" "$B/q.txt"
+WORKER='git show HEAD:a.txt > x.txt; git mv -f x.txt q.txt 2>/dev/null || { mv -f x.txt q.txt; git add -A; }; touch -t 202601010101 q.txt'
+run "$B" -q
+has   "H88 認定被搬走的檔要點名說沒比內容"         "$OUT" "認定被搬走的 1 個檔沒比內容：x.txt"
+newrepo tosub   # 檔案換成 submodule
+echo "only copy" > "$B/draft"
+WORKER='rm draft; mkdir draft; git update-index --add --cacheinfo "160000,$(printf "1%.0s" $(seq 40)),draft"'
+run "$B" -q
+has   "H87 檔案換成 submodule ⇒ 列出刪除"        "$OUT" "新增 0、修改 0、刪除 1"
+newrepo sourcetodir   # 乾淨的來源變成資料夾，複本早就在
+cp "$B/a.txt" "$B/a2.txt"; g add a2.txt
+WORKER='rm a.txt; mkdir a.txt; echo n > a.txt/n; git add -A'
+run "$B" -q
+line  "H73 來源變成資料夾 ⇒ 列出刪除"            "$OUT" "  刪除  a.txt"
+newrepo oldnamedir   # 派工前就更名走的舊檔名，這次變成資料夾：不是這次刪的
+g mv a.txt a2.txt
+WORKER='git reset -q; mkdir a.txt; echo n > a.txt/n'
+run "$B" -q
+hasnt "H74 舊檔名變成資料夾 ⇒ 不說成刪除"          "$OUT" "刪除  a.txt"
+hasnt "H84 也不說成修改"                     "$OUT" "修改  a.txt"
+newrepo swapped   # 只換掉暫存的內容，工作樹的檔沒動、狀態碼也一樣
+for f in a b; do for i in $(seq 40); do echo "$f line $i"; done > "$B/$f.txt"; done; g commit -am long
+g mv a.txt x.txt; g rm -q b.txt; echo mine >> "$B/x.txt"; g add x.txt; echo scratch > "$B/x.txt"
+WORKER='git update-index --cacheinfo "100644,$(git rev-parse HEAD:b.txt),x.txt"'
+run "$B" -q
+line  "H75 暫存的內容被換掉、更名來源跟著變 ⇒ 列出來"  "$OUT" "  只有 git 狀態改變（更名來源 a.txt → b.txt）  x.txt"
+echo mine > "$B/x.txt"; g mv x.txt y.txt; g reset -q; g rm -q --cached a.txt b.txt; g add y.txt   # 換一組狀態：來源變了，工作樹的檔也被改寫又還原時間
+g update-index --cacheinfo "100644,$(git -C "$B" rev-parse HEAD:a.txt),y.txt"; touch -t 202601010101 "$B/y.txt"
+WORKER='git update-index --cacheinfo "100644,$(git rev-parse HEAD:b.txt),y.txt"; echo lost > y.txt; touch -t 202601010101 y.txt'
+run "$B" -q
+line  "H85 狀態改變照列"                      "$OUT" "  只有 git 狀態改變（更名來源 a.txt → b.txt）  y.txt"
+has   "H86 只有 ctime 變的提醒不被蓋掉"          "$OUT" "另有 1 個檔只有 ctime 變"
+newrepo samestat; g config status.renames copies   # 來源、大小、時間都相同，但不是同一個檔
+g mv a.txt a3.txt; cp "$B/a3.txt" "$B/a2.txt"; g add a2.txt; echo "a.txt six two three" > "$B/a2.txt"; touch -t 202601010101 "$B/a2.txt" "$B/a3.txt"
+WORKER='git rm -qf a2.txt; cp -p a3.txt a1.txt; git add a1.txt'
+run "$B" -q
+line  "H76 前置：新檔列成更名或複製"             "$OUT" "  更名或複製  a.txt → a1.txt"
+line  "H77 不是同一個檔就不當成被搬走 ⇒ 列出刪除"   "$OUT" "  刪除  a2.txt"
 
 echo "§S 收工後的 git 在沙箱外跑，不得執行 worker 埋的指令"
 # 大小相同、時間不同：git status 才會去讀內容、跑 filter。
@@ -859,7 +941,7 @@ line  "F17 用留下的基準補做比對：新增"            "$RECOVER" "  新
 line  "F18 也看得到刪除"                      "$RECOVER" "  刪除  during.txt"
 pgrep -f "$LEAF" | while read -r pid; do kill "$pid" 2>/dev/null; done   # 都是本測試啟動的 stub（檔名含本次隨機碼）
 
-EXPECTED_CHECKS=335   # 只證明「沒少跑案」，不證明案子有牙齒
+EXPECTED_CHECKS=360   # 只證明「沒少跑案」，不證明案子有牙齒
 total=$((pass+fail))
 if [ "$total" -ne "$EXPECTED_CHECKS" ]; then no "案數守衛" "實跑 ${total}，預期 ${EXPECTED_CHECKS}"; fi
 echo "exec-report.tests: pass=${pass} fail=${fail}"
