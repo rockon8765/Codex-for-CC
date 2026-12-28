@@ -71,18 +71,27 @@ const CODEX_CALL_RE = /^\s*(?:&\s*)?(?:"(?:[^"\u201c-\u201e`$\r\n]|\$(?!\())*|'[
 // `| Select-Object -First N` 會在鑄證前截斷腳本，`| ForEach-Object {…}` 能跑任意指令。
 const CODEX_SAFE_TAIL_RE = /(?:\|\s*(?:Out-String(?:\s+-Width\s+\d+)?|Out-Host|(?:Select-Object|select)\s+-Last\s+\d+|tail\s+(?:-n\s*)?-?\d+)|[;\r\n]\s*(?:(?:echo|Write-Output|Write-Host)\s+)?(?:"[\w .:=-]*\$(?:LASTEXITCODE|\?)"|\$(?:LASTEXITCODE|\?)))\s*$/i;
 
-// git 動詞規則，DESTRUCTIVE 與 CONSUMING 共用：git 與動詞之間可以夾全域選項（git -C dir push、git --no-pager commit）。帶 /i，-C 也涵蓋 -c。
-// 每種寫法只有一種切法才不會指數回溯：分隔是空白或一個 =，值的三種開頭互斥。次數上限讓一長串 -C git 不會變平方成本，
-// 超過上限只是少認一次收尾，仍然要憑證。動詞後面不得接連字號：merge-base、commit-graph 是別的子指令。
-function gitVerbRe(verbs) {
-  const opts = String.raw`(?:(?:(?:-C|--git-dir|--work-tree)(?:\s+|=)(?:"[^"]*"|'[^']*'|[^\s"']\S*)|--no-pager)\s+){0,64}`;
-  return new RegExp(String.raw`\bgit\s+${opts}(?:${verbs})\b(?!-)`, "i");
+// git 全域選項的值是一個完整的 shell 字，引號可以接在中間（-c user.name="A B"、-C x/"my repo"）。
+// 含跳脫引號或彎引號的值（O\'Connor）照第一種切會斷錯，所以另用第二種：不是引號開頭就一路吃到空白。
+// 兩種分開比，不能併進同一個群組：每個字元只有一種切法才不會指數回溯。只用來認收尾與破壞性動詞。
+const GIT_VALUES = [String.raw`(?:"[^"]*"|'[^']*'|[^\s"'])+`, String.raw`[^\s"']\S*`];
+// 唯讀判定用嚴格版：引號裡有空白、反斜線接空白或引號、彎引號，都不算唯讀。各家 shell 的切法不同，切錯會把值裡的字當成
+// 子指令：git -c user.name="Release Version Bot" push 會變成 git version。
+const GIT_VALUE_STRICT = String.raw`(?:"(?:[^"\s\\]|\\(?!"))*"|'[^'\s]*'|[^\s"'\\\u2018-\u201f]|\\(?![\s"']))+`;
+
+// git 動詞規則：git 與動詞之間可以夾全域選項（git -C dir push、git --no-pager commit）。帶 /i，-C 也涵蓋 -c。
+// 次數上限讓一長串 -C git 不會變平方成本，超過上限只是少認一次收尾，仍然要憑證。notAfter＝動詞後面不得接的字。
+function gitVerbRes(verbs, notAfter) {
+  return GIT_VALUES.map((value) => {
+    const opts = String.raw`(?:(?:(?:-C|--git-dir|--work-tree)(?:\s+|=)${value}|--no-pager)\s+){0,64}`;
+    return new RegExp(String.raw`\bgit\s+${opts}(?:${verbs})\b(?!${notAfter})`, "i");
+  });
 }
 
 // 破壞性/不可逆指令（兩種 shell 混列）。default-deny 才是主網；這份清單的用途是
 // (1) 判斷「收尾動作」要不要消耗憑證 (2) 檢查 codex 腳本呼叫的參數尾巴沒夾帶壞事。
 const DESTRUCTIVE = [
-  gitVerbRe("commit|push|merge|rebase|reset|clean|restore|revert|cherry-pick|checkout|switch|rm|mv|am|apply|filter-branch|prune"),
+  ...gitVerbRes("commit|push|merge|rebase|reset|clean|restore|revert|cherry-pick|checkout|switch|rm|mv|am|apply|filter-branch|prune", "-base\\b"), // merge-file、checkout-index 也會改檔，只排除純查詢的 merge-base
   /(^|[;&|(]\s*)(rm|del|erase|rmdir|rd|mv|move|ren|rename|mklink)\b/i,
   /\b(Remove-Item|Move-Item|Rename-Item|Copy-Item|Set-Content|Add-Content|Clear-Content|Out-File|New-Item|Set-ItemProperty|New-ItemProperty|Remove-ItemProperty|Stop-Process|Stop-Service|Restart-Service|Set-Service|Set-ExecutionPolicy|Install-Module|Uninstall-Module|Start-Process)\b/i,
   /\bsed\s+(-\w+\s+)*(-i|--in-place)\b/i,
@@ -105,7 +114,7 @@ const DESTRUCTIVE = [
 
 // 收尾/發佈型動作：放行後把憑證降為只剩 GRACE_MS
 const CONSUMING = [
-  gitVerbRe("commit|merge|rebase|push"),
+  ...gitVerbRes("commit|merge|rebase|push", "-"), // commit-graph、merge-file 是別的子指令，不算收尾
   /\b(npm|pnpm|yarn|cargo|uv|poetry)\s+publish\b|\btwine\s+upload\b/i,
   /(^|[;&|]\s*)(deploy|netlify|vercel|gh-pages)\b|\bfirebase\s+deploy\b/i,
   /\bterraform\s+apply\b/i,
@@ -115,8 +124,8 @@ const CONSUMING = [
 
 // 唯讀白名單（逐管線段比對，錨定段首）。git 規則帶 /i，-C 也涵蓋 -c；兩個都列會指數回溯
 const READONLY_SEG = [
-  // --output 會寫檔（-- 後面的是檔名，不算）；reflog 只收查詢
-  /^git\s+(?!(?:(?!\s--(?:\s|$)).)*\s--output(?=[=\s]|$))((-C\s+\S+|--no-pager|--git-dir=\S+)\s+)*(status|log|diff|show|rev-parse|blame|shortlog|describe|grep|ls-files|ls-remote|ls-tree|cat-file|config\s+(--get|--list|-l)\b|stash\s+(list|show(?=\s|$))|merge-base(?=\s|$)|(--)?version(?=\s|$)|worktree\s+list|reflog(?!\s+(expire|delete|drop|write)(?=\s|$))|branch(\s+(-a|--all|-l|--list|-v|-vv|--show-current|-r))*\s*$|tag(\s+(-l|--list))?\s*$|remote(\s+(-v|--verbose))?\s*$)/i,
+  // reflog 只收查詢；會寫檔的 --output 由 gitWritesOutput 擋
+  new RegExp(String.raw`^git\s+((-C\s+${GIT_VALUE_STRICT}|--no-pager|--git-dir=${GIT_VALUE_STRICT})\s+)*(status|log|diff|show|rev-parse|blame|shortlog|describe|grep|ls-files|ls-remote|ls-tree|cat-file|config\s+(--get|--list|-l)\b|stash\s+(list|show(?=\s|$))|merge-base(?=\s|$)|(--)?version(?=\s|$)|worktree\s+list|reflog(?!\s+(expire|delete|drop|write)(?=\s|$))|branch(\s+(-a|--all|-l|--list|-v|-vv|--show-current|-r))*\s*$|tag(\s+(-l|--list))?\s*$|remote(\s+(-v|--verbose))?\s*$)`, "i"),
   /^(ls|ll|dir|cat|type|head|tail|wc|sort|uniq|cut|tr|nl|stat|du|df|tree|pwd|cd|pushd|popd|echo|printf|date|whoami|hostname|uname|env|printenv|which|where(\.exe)?|findstr|grep|egrep|fgrep|rg|jq|diff|comm|file|less|more|sleep|true)\b/i,
   /^find\b(?!.*(-delete|-exec|-execdir|-ok|-okdir|-fprintf?|-fls|-fprint0))/i,
   /^(node|python3?|ruby|php|perl)\s+(-v|--version)\s*$/i,
@@ -915,7 +924,18 @@ function readOnlyBlocker(cmd, tool) {
 }
 
 function isReadOnlySegment(seg) {
-  return !ASSIGN_THEN_COMMAND_RE.test(seg) && READONLY_SEG.some((re) => re.test(seg));
+  return !ASSIGN_THEN_COMMAND_RE.test(seg) && !gitWritesOutput(seg) && READONLY_SEG.some((re) => re.test(seg));
+}
+
+// git diff／log／show／stash show 的 --output 會寫檔。先拿掉引號與反斜線再找，"--output=x"、--out"put" 才認得出來；
+// 原本有這些字元時切不準參數，一律當成會寫。獨立的 -- 後面是檔名，不算；但 -- 前一個字是選項時可能是它的值（log --grep --）。
+function gitWritesOutput(seg) {
+  const bare = seg.replace(/["'\\\u2018-\u201f]/g, "");
+  if (!/^git\s/i.test(seg) || !/\s--output(?=[=\s]|$)/i.test(bare)) return false;
+  if (bare !== seg) return true;
+  const words = seg.split(/\s+/);
+  const end = words.findIndex((w, i) => w === "--" && !words[i - 1].startsWith("-"));
+  return words.slice(0, end === -1 ? words.length : end).some((w) => /^--output(=|$)/i.test(w));
 }
 
 // 拒絕訊息：指出是哪個字樣或哪一段觸發，以及唯讀被誤擋時怎麼改寫。runner 碰暫存路徑時回空字串，類別名稱已經講明原因。

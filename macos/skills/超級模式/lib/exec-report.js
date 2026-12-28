@@ -267,6 +267,8 @@ function gitScan(cwd, top, limits) {
   return { head: h.status === 0 ? h.stdout.trim() : '', files, warn: r.stderr.split('\n').filter(Boolean) };
 }
 const NO_HEAD = '（還沒有 commit）';
+// 索引裡的 submodule。沒有變動時不在 status 裡，從索引找；衝突中的也在索引裡。
+const submodules = (top, limits) => git(top, ['ls-files', '-s', '-z'], limits).stdout.split('\0').filter((l) => l.startsWith('160000 ')).map((l) => l.slice(l.indexOf('\t') + 1));
 
 function gitBefore(cwd, stateFile, limits) {
   const top = git(cwd, ['rev-parse', '--show-toplevel'], limits).stdout.replace(/\n$/, '');
@@ -275,7 +277,7 @@ function gitBefore(cwd, stateFile, limits) {
   // 整個工作目錄都被 .gitignore 忽略時，git status 什麼都看不到，改用檔案清單。
   if (git(cwd, ['check-ignore', '.'], limits).status === 0) return { why: '工作目錄被 .gitignore 忽略' };
   const s = gitScan(cwd, top, limits);
-  const head = { mode: 'git', root: top, cwd, gitDir: gitDirOf(cwd, limits), head: s.head, files: [...s.files], warn: s.warn };
+  const head = { mode: 'git', root: top, cwd, gitDir: gitDirOf(cwd, limits), head: s.head, files: [...s.files], subs: submodules(top, limits), warn: s.warn };
   fs.writeFileSync(`${stateFile}.head`, JSON.stringify(head), { mode: 0o600 });
   const more = s.files.size - limits.baseline;
   return {
@@ -317,8 +319,7 @@ function gitAfter(head, limits) {
   const isGone = (k) => noFile(look(path.join(head.root, k)).state);
   const arrived = [];
   const replaced = []; // 派工前就有別的檔、這次被更名來的檔接手的路徑
-  // submodule 沒有變動時不在 status 裡，從索引找；衝突中的也在索引裡。
-  const subs = new Set(git(head.root, ['ls-files', '-s', '-z'], limits).stdout.split('\0').filter((l) => l.startsWith('160000 ')).map((l) => l.slice(l.indexOf('\t') + 1)));
+  const subs = new Set([...(head.subs || []), ...submodules(head.root, limits)]); // 這次才移出索引的，只有派工前的清單看得到；舊版留下的基準沒有這份清單
   const cleanLost = new Set(); // 派工前沒有修改（不在 status 裡）、這次不見了的更名來源
   const noteSource = (from) => { if (from && !had.has(from) && !movedFrom.has(from) && isGone(from)) cleanLost.add(from); };
   for (const [k, f] of s.files) {
@@ -355,7 +356,9 @@ function gitAfter(head, limits) {
   }
   const arrivedFrom = new Set(arrived.map(([from]) => from));
   for (const from of cleanLost) if (!arrivedFrom.has(from)) d.del.push(from); // 有新的目的檔時，上面已列成更名
-  const moved = movedPaths(arrived, arrived.length ? [...[...before].filter(([k, p]) => p.st && isGone(k)), ...replaced] : []);
+  // 被接手的路徑，原本的檔沒出現在別處就不是被搬走：不拿去配對，免得佔掉別的檔的名額，害真的搬走的多列刪除。
+  const inodes = new Set(arrived.map(([, f]) => f.ino));
+  const moved = movedPaths(arrived, arrived.length ? [...[...before].filter(([k, p]) => p.st && isGone(k)), ...replaced.filter(([, p]) => inodes.has(p.ino))] : []);
   for (const [k] of replaced) if (!moved.has(k)) d.replaced.push(k); // 搬到別處的，上面已列成更名
   const sources = new Set([...s.files.values()].map((f) => f.from));
   for (const [k, p] of before) { // 派工前列在 status、現在沒有了

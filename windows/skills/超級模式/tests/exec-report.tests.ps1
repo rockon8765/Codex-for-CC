@@ -433,6 +433,29 @@ fs.writeFileSync('中文 檔.txt', 'x\n'); fs.unlinkSync('untracked.txt'); fs.mk
   $d = New-Copies "mv33" 2; Write-Utf8 (Join-Path $d "a2.txt") "two`n"; [System.IO.File]::SetLastWriteTimeUtc((Join-Path $d "a2.txt"), [datetime]::new(2026, 1, 1, 1, 2, 0, [System.DateTimeKind]::Utc))
   $r = Invoke-Sut @{ Dir = $d; Worker = "$gitIn g('mv','a2.txt','c2.txt'); g('mv','a3.txt','c3.txt');" }
   Check "B66 內容不同的兩份都搬走 ⇒ 不誤報刪除" (Test-Has $r.Out '新增 0、修改 0、刪除 0、其他 2') $r.Ctx
+  # 同樣的兩份，一份刪掉、一份搬走，而搬走的收工後讀不到內容：分不出是哪一份，都要列，不能兩份都當成被搬走。
+  $d = New-Copies "mv35" 2; Write-Utf8 (Join-Path $d "a2.txt") "two`n"; [System.IO.File]::SetLastWriteTimeUtc((Join-Path $d "a2.txt"), [datetime]::new(2026, 1, 1, 1, 2, 0, [System.DateTimeKind]::Utc))
+  $r = Invoke-Sut @{ Dir = $d; Worker = "$gitIn g('rm','-q','-f','a2.txt'); g('mv','a3.txt','c3.txt'); require('child_process').execFileSync('attrib.exe',['+O','c3.txt']);" }
+  Check "B68 一個讀不到的目的檔不能抵掉兩份內容不同的舊檔 ⇒ 都列" ((Test-Line $r.Out '  刪除  a2.txt') -and (Test-Line $r.Out '  刪除  a3.txt') -and (Test-Has $r.Out '新增 0、修改 0、刪除 2、其他 1')) $r.Ctx
+  # 對照：兩份都搬走、都讀不到內容，數量剛好夠。
+  $d = New-Copies "mv36" 2; Write-Utf8 (Join-Path $d "a2.txt") "two`n"; [System.IO.File]::SetLastWriteTimeUtc((Join-Path $d "a2.txt"), [datetime]::new(2026, 1, 1, 1, 2, 0, [System.DateTimeKind]::Utc))
+  $r = Invoke-Sut @{ Dir = $d; Worker = "$gitIn g('mv','a2.txt','c2.txt'); g('mv','a3.txt','c3.txt'); for (const f of ['c2.txt','c3.txt']) require('child_process').execFileSync('attrib.exe',['+O',f]);" }
+  Check "B69 兩份都搬走、都讀不到內容 ⇒ 不誤報刪除" (Test-Has $r.Out '新增 0、修改 0、刪除 0、其他 2') $r.Ctx
+  # 三份都搬走，派工前與收工後讀不到的各是不同的檔：總數夠、對得起來，不誤報刪除。
+  $d = New-Copies "mv38" 2; Write-Utf8 (Join-Path $d "a4.txt") "one`n"; Invoke-Git $d add a4.txt; Write-Utf8 (Join-Path $d "a2.txt") "two`n"
+  foreach ($f in @('a2.txt', 'a4.txt')) { [System.IO.File]::SetLastWriteTimeUtc((Join-Path $d $f), [datetime]::new(2026, 1, 1, 1, 2, 0, [System.DateTimeKind]::Utc)) }
+  & attrib.exe +O (Join-Path $d "a4.txt")
+  $r = Invoke-Sut @{ Dir = $d; Worker = "$gitIn for (const i of [2,3,4]) g('mv','a'+i+'.txt','c'+i+'.txt'); for (const a of [['+O','c2.txt'],['+O','c3.txt'],['-O','c4.txt']]) require('child_process').execFileSync('attrib.exe',a);" }
+  Check "B72 三份都搬走、讀不到的檔前後不同 ⇒ 不誤報刪除" (Test-Has $r.Out '新增 0、修改 0、刪除 0、其他 3') $r.Ctx
+  # 只把 submodule 移出索引：派工前在索引裡，收工後不在，資料夾還在。
+  $d = New-Repo "mv37"; New-Item -ItemType Directory -Path (Join-Path $d "sub") | Out-Null
+  Invoke-Git $d update-index --add --cacheinfo ('160000,' + ('1' * 40) + ',sub'); Invoke-Git $d commit -q -m sub
+  $r = Invoke-Sut @{ Dir = $d; Worker = "$gitIn g('rm','-q','--cached','sub');" }
+  $st = @(& $gitCmd.Source -C $d status --porcelain) -join '|'
+  Check "B70 submodule 移出索引、資料夾還在 ⇒ 不說成刪除，仍說明沒看內容" ($st -eq 'D  sub' -and (Test-Has $r.Out '新增 0、修改 1、刪除 0') -and (Test-Has $r.Out '巢狀 repo／submodule 的內容：sub')) ($r.Ctx + ' st=' + $st)
+  Invoke-Git $d reset -q
+  $r = Invoke-Sut @{ Dir = $d; Worker = "$gitIn g('rm','-q','--cached','sub'); fs.rmdirSync('sub');" }
+  Check "B71 對照：資料夾也刪了 ⇒ 刪除" (Test-Line $r.Out '  刪除  sub') $r.Ctx
   # 派工前比得到內容、收工後標成離線的檔：不讀，但要點名。
   $d = New-Repo "mv34"; Write-Utf8 (Join-Path $d "a.txt") "two`n"; [System.IO.File]::SetLastWriteTimeUtc((Join-Path $d "a.txt"), [datetime]::new(2026, 1, 1, 1, 1, 0, [System.DateTimeKind]::Utc))
   $r = Invoke-Sut @{ Dir = $d; Worker = "fs.writeFileSync('a.txt','six\n'); const t=new Date(Date.UTC(2026,0,1,1,1,0)); fs.utimesSync('a.txt',t,t); require('child_process').execFileSync('attrib.exe',['+O','a.txt']);" }
@@ -771,7 +794,7 @@ fs.writeFileSync('.gitattributes', '* filter=\n');
   foreach ($h in $hits) { Stop-Process -Id $h.ProcessId -Force -ErrorAction SilentlyContinue }   # 都是本測試啟動的 stub（檔名含本次隨機碼）
 
   # 案數守衛：只證明沒少跑案。
-  $expected = 172
+  $expected = 177
   $ran = $script:pass + $script:fail
   Check "案數守衛：實跑 $expected 案" ($ran -eq $expected) ("實跑=" + $ran)
 }
