@@ -151,6 +151,8 @@ function Get-FileHashText([string]$path) {
   finally { if ($fs) { $fs.Dispose() }; if ($sha) { $sha.Dispose() } }
 }
 
+# ⚠️ 以路徑為鍵的字典（Files、Skipped）取成員一律寫 .PSBase.Keys／.PSBase.Values／.PSBase.Count：直接寫 .Keys 時，PowerShell 會先取
+# 名為 KEYS 的那個檔（不分大小寫）的紀錄，比對就會丟例外或悄悄算錯。
 # 列出 $root 底下的檔（由淺到深）。$skip＝不要進去的資料夾；放不下、逾時或讀不到的資料夾整個跳過並記在 Skipped。
 # 不跟進 symlink／junction，也不看 .git。
 function Get-FileScan([string]$root, $skip, [int]$max) {
@@ -177,7 +179,7 @@ function Get-FileScan([string]$root, $skip, [int]$max) {
         }
         else {
           $hereFiles.Add(@($name, (New-FileRecord '' $it)))
-          if (($files.Count + $hereFiles.Count) -gt $max) { $why = '檔案數超過上限 ' + $max; break }
+          if (($files.PSBase.Count + $hereFiles.Count) -gt $max) { $why = '檔案數超過上限 ' + $max; break }
         }
       }
     }
@@ -266,7 +268,7 @@ function Get-DirState([string]$cwd, $before) {
       $s = Get-GitScan $before.Git $cwd $before.Root
       return @{ Mode = 'git'; Root = $before.Root; Files = $s.Files; Head = $s.Head; Warn = $s.Warn; Skipped = $null; Subs = @(Get-SubmodulePaths $before.Git $before.Root) }
     }
-    $s = Get-FileScan $cwd $before.Skipped ($before.Files.Count + $BASE_MAX_FILES)
+    $s = Get-FileScan $cwd $before.Skipped ($before.Files.PSBase.Count + $BASE_MAX_FILES)
     return @{ Mode = 'files'; Root = $cwd; Files = $s.Files; Head = ''; Warn = @(); Skipped = $s.Skipped }
   }
   $state = $null; $why = '不是 git 目錄'
@@ -295,7 +297,7 @@ function Get-DirState([string]$cwd, $before) {
     $state = @{ Mode = 'files'; Root = $cwd; Files = $s.Files; Head = ''; Warn = @(); Skipped = $s.Skipped; Why = $why }
   }
   $left = [long]$BASE_HASH_TOTAL; $sw = [System.Diagnostics.Stopwatch]::StartNew(); $plain = 0
-  foreach ($k in $state.Files.Keys) {
+  foreach ($k in $state.Files.PSBase.Keys) {
     $r = $state.Files[$k]
     if ($r.Len -lt 0) { continue }
     if (-not $r.NoRead -and $r.Len -le $BASE_HASH_FILE -and $r.Len -le $left -and $sw.Elapsed.TotalSeconds -lt $BASE_HASH_SEC) {
@@ -373,7 +375,7 @@ function Compare-DirState($b, $a) {
   # 路徑一律用 Ordinal 比：-ceq、-ne、-ccontains 會把組成不同的 Unicode 檔名當成同一個，-ccontains 檔案多時也慢。
   $newSet = { , (New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)) }
   $movedFrom = & $newSet   # 派工前就已更名：舊檔名本來就不在了
-  foreach ($f in $b.Files.Values) { if ($f.Code -match 'R' -and $f.From) { [void]$movedFrom.Add($f.From) } }
+  foreach ($f in $b.Files.PSBase.Values) { if ($f.Code -match 'R' -and $f.From) { [void]$movedFrom.Add($f.From) } }
   $isThere = { param($p) [System.IO.File]::Exists([System.IO.Path]::Combine($b.Root, $p.Replace('/', '\'))) }
   $arrived = New-Object 'System.Collections.Generic.List[object]'
   $replaced = New-Object 'System.Collections.Generic.List[string]'   # 派工前就有別的檔、這次被更名來的檔接手的路徑
@@ -382,7 +384,7 @@ function Compare-DirState($b, $a) {
   $subs = & $newSet   # submodule，衝突中的也在內
   foreach ($p in $a.Subs) { [void]$subs.Add($p) }
   $noteSource = { param($p) if ($p -and -not $b.Files.ContainsKey($p) -and -not $movedFrom.Contains($p) -and -not (& $isThere $p)) { [void]$cleanLost.Add($p) } }
-  foreach ($k in $a.Files.Keys) {
+  foreach ($k in $a.Files.PSBase.Keys) {
     $new = $a.Files[$k]
     $full = [System.IO.Path]::Combine($a.Root, $k.Replace('/', '\'))
     $old = $null
@@ -431,7 +433,7 @@ function Compare-DirState($b, $a) {
   }
   $moved = & $newSet
   if ($arrived.Count) {
-    $vanished = @($b.Files.Keys | Where-Object { $b.Files[$_].Len -ge 0 -and -not $a.Files.ContainsKey($_) -and -not (& $isThere $_) })
+    $vanished = @($b.Files.PSBase.Keys | Where-Object { $b.Files[$_].Len -ge 0 -and -not $a.Files.ContainsKey($_) -and -not (& $isThere $_) })
     foreach ($p in @(Get-MovedPaths $arrived ($vanished + $replaced.ToArray()) $b.Files $ctx)) { [void]$moved.Add($p) }
   }
   foreach ($k in $replaced) {
@@ -440,8 +442,8 @@ function Compare-DirState($b, $a) {
     $n.Mod++; $lines.Add('修改  ' + $k + '（派工前就有未提交的變更' + $(if ($caseOnly) { '' } else { '；原內容可能被更名來的檔蓋掉' }) + '）')
   }
   $sources = & $newSet
-  foreach ($f in $a.Files.Values) { if ($f.From) { [void]$sources.Add($f.From) } }
-  foreach ($k in $b.Files.Keys) {
+  foreach ($f in $a.Files.PSBase.Values) { if ($f.From) { [void]$sources.Add($f.From) } }
+  foreach ($k in $b.Files.PSBase.Keys) {
     if ($a.Files.ContainsKey($k)) { continue }
     if ($moved.Contains($k)) { continue }   # 上面已列成更名
     $there = & $isThere $k
@@ -462,19 +464,19 @@ function Compare-DirState($b, $a) {
   if ($b.Mode -eq 'git') {
     $notes.Add('.gitignore 忽略的檔')
     # 巢狀 repo 與 submodule 的內容一律沒看（見 Get-GitScan 上面的安全說明）；在 status 裡只是一個資料夾，看得到的只有狀態碼。
-    $nested = @(@($a.Files.Keys | Where-Object { $a.Files[$_].Len -lt 0 -and $a.Files[$_].Code -notmatch 'D|U|AA' }) + $a.Subs | Select-Object -Unique)
+    $nested = @(@($a.Files.PSBase.Keys | Where-Object { $a.Files[$_].Len -lt 0 -and $a.Files[$_].Code -notmatch 'D|U|AA' }) + $a.Subs | Select-Object -Unique)
     if ($nested.Count) { $notes.Add('巢狀 repo／submodule 的內容：' + (@($nested | Select-Object -First 5) -join '、') + $(if ($nested.Count -gt 5) { '…' } else { '' })) }
     $warn = @(@($b.Warn) + @($a.Warn) | Where-Object { $_ } | Select-Object -Unique)
     if ($warn.Count) { $notes.Add('git status 有警告，那些地方可能沒看到：' + (@($warn | Select-Object -First 5 | ForEach-Object { $_.Substring(0, [Math]::Min(200, $_.Length)) }) -join '、') + $(if ($warn.Count -gt 5) { '…' } else { '' })) }
   }
   else {
-    $dirs = @($b.Skipped.Keys | ForEach-Object { $_ + '（' + $b.Skipped[$_] + '）' }) +
-      @($a.Skipped.Keys | Where-Object { -not $b.Skipped.ContainsKey($_) } | ForEach-Object { $_ + '（收工後' + $a.Skipped[$_] + '）' })
+    $dirs = @($b.Skipped.PSBase.Keys | ForEach-Object { $_ + '（' + $b.Skipped[$_] + '）' }) +
+      @($a.Skipped.PSBase.Keys | Where-Object { -not $b.Skipped.ContainsKey($_) } | ForEach-Object { $_ + '（收工後' + $a.Skipped[$_] + '）' })
     if ($dirs.Count) { $notes.Add([string]$dirs.Count + ' 個資料夾：' + (@($dirs | Select-Object -First 5) -join '、') + $(if ($dirs.Count -gt 5) { '…' } else { '' })) }
   }
   if ($ctx.Plain) {
     # 派工前算過雜湊、這次讀不到的要點名：內容可能變了，上面卻沒列。
-    $unread = @($a.Files.Keys | Where-Object { $a.Files[$_].ContainsKey('NewHash') -and -not $a.Files[$_].NewHash })
+    $unread = @($a.Files.PSBase.Keys | Where-Object { $a.Files[$_].ContainsKey('NewHash') -and -not $a.Files[$_].NewHash })
     $names = $(if ($unread.Count) { '（派工前比得到、這次讀不到的：' + (@($unread | Select-Object -First 5) -join '、') + $(if ($unread.Count -gt 5) { '…' } else { '' }) + '）' } else { '' })
     $notes.Add([string]$ctx.Plain + ' 個檔只比大小與修改時間，沒比內容' + $names)
   }
@@ -695,11 +697,11 @@ try {
   $head.Add('worker rules: ' + $rulesState + ' ; single agent: ' + $(if ($SingleAgent) { 'yes' } else { 'no' }))
   $head.Add('===== BASELINE =====')
   if ($base) {
-    $head.Add('mode: ' + $base.Mode + ' ; root: ' + $base.Root + $(if ($base.Mode -eq 'git') { ' ; HEAD: ' + $base.Head } else { '（' + $base.Why + '）' }) + ' ; entries: ' + $base.Files.Count)
-    if ($base.Skipped) { foreach ($k in $base.Skipped.Keys) { $head.Add('skipped: ' + $k + '（' + $base.Skipped[$k] + '）') } }
+    $head.Add('mode: ' + $base.Mode + ' ; root: ' + $base.Root + $(if ($base.Mode -eq 'git') { ' ; HEAD: ' + $base.Head } else { '（' + $base.Why + '）' }) + ' ; entries: ' + $base.Files.PSBase.Count)
+    if ($base.Skipped) { foreach ($k in $base.Skipped.PSBase.Keys) { $head.Add('skipped: ' + $k + '（' + $base.Skipped[$k] + '）') } }
     foreach ($w in $base.Warn) { $head.Add($w) }
     $head.Add("git`tsize`tmtime(UTC)`tsha256(前16碼)`tpath")
-    foreach ($k in $base.Files.Keys) { $head.Add((Format-BaseLine $k $base.Files[$k])) }
+    foreach ($k in $base.Files.PSBase.Keys) { $head.Add((Format-BaseLine $k $base.Files[$k])) }
   }
   else { $head.Add('無基準：' + $baseErr) }
   $head.Add('===== CODEX OUTPUT =====')

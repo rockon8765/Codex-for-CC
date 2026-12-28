@@ -668,6 +668,46 @@ fs.writeFileSync('.gitattributes', '* filter=\n');
   $r = Invoke-Sut @{ Dir = [System.IO.Path]::GetPathRoot($root) }
   Check "C4 磁碟根 ⇒ 無基準，照樣派工" ($r.Code -eq 0 -and $r.Ran -eq 1 -and (Test-Has $r.Out '無基準（工作目錄是磁碟根')) $r.Ctx
 
+  Write-Output "§K 檔名和字典成員同名"
+  # 基準以路徑為鍵；PowerShell 的 $dict.Keys 會先取到名為 KEYS 的那一筆（不分大小寫），Values、Count 也一樣。
+  # 每個檔名各跑四次：git／非 git、派工前就有／派工中新增。情境要讓每個用到字典成員的地方都影響得到結果。
+  foreach ($name in @('KEYS', 'values', 'count')) {
+    foreach ($had in @($true, $false)) {
+      $tag = $name + $(if ($had) { '，派工前就有' } else { '，派工中新增' })
+      $tally = $(if ($had) { '新增 1、修改 1、刪除 0' } else { '新增 2、修改 0、刪除 0' })
+      $verb = $(if ($had) { '修改' } else { '新增' })
+      $put = "fs.writeFileSync('$name','changed\n'); fs.writeFileSync('sub/new.txt','n');"
+
+      # git：派工前已更名 r1 與 r3、刪掉 r2，另有巢狀 repo；worker 把 r1 移出索引、讓 r2 變成更名的來源、把 r3 再改名，並讓 off.txt 讀不到。
+      $d = New-Dir ("kg-" + $name + $had)
+      foreach ($f in @('r1.txt', 'r2.txt', 'r3.txt', 'sub\b.txt')) { Write-Utf8 (Join-Path $d $f) "$f`n" }
+      Invoke-Git $d init -q; Invoke-Git $d add -A; Invoke-Git $d commit -q -m init
+      Invoke-Git $d mv r1.txt r1-new.txt; Invoke-Git $d mv r3.txt r3-new.txt; Remove-Item -LiteralPath (Join-Path $d "r2.txt")
+      Write-Utf8 (Join-Path $d "off.txt") "off`n"
+      Write-Utf8 (Join-Path $d "nest\n.txt") "n`n"; $nest = Join-Path $d "nest"
+      Invoke-Git $nest init -q; Invoke-Git $nest add -A; Invoke-Git $nest commit -q -m init
+      if ($had) { Write-Utf8 (Join-Path $d $name) "old`n" }
+      $r = Invoke-Sut @{ Dir = $d; Worker = "$gitIn $put g('reset','-q','--','r1.txt','r1-new.txt'); fs.writeFileSync('r2-new.txt','r2.txt\n'); g('-c','core.autocrlf=false','add','--','r2.txt','r2-new.txt'); g('mv','r3-new.txt','r3-end.txt'); require('child_process').execFileSync('attrib.exe',['+O','off.txt']);" }
+      Check "K1[$tag] git：變動照實列出" ($r.Code -eq 0 -and (Test-Has $r.Out ('：' + $tally + '、其他 3')) -and (Test-Line $r.Out "  $verb  $(if ($had) { $name + '（派工前就有未提交的變更）' } else { $name })") -and (Test-Line $r.Out '  新增  sub/new.txt')) $r.Ctx
+      Check "K2[$tag] git：沒比對到的照實列出" ((Test-Has $r.Out '巢狀 repo／submodule 的內容：nest/') -and (Test-Has $r.Out '1 個檔只比大小與修改時間，沒比內容（派工前比得到、這次讀不到的：off.txt）')) $r.Ctx
+      if ($had) { Check "K3[$tag] git：基準逐筆寫進逐字稿" (($r.AtCall -match '(?m) ; entries: 6\r?$') -and ($r.AtCall -match "(?m)\t[0-9A-F]{16}\t$name\r?$") -and ($r.AtCall -match '(?m)\t[0-9A-F]{16}\toff\.txt\r?$')) ("atCall=" + $r.AtCall) }
+
+      $d = New-Dir ("kf-" + $name + $had)
+      Write-Utf8 (Join-Path $d "a.txt") "a`n"; Write-Utf8 (Join-Path $d "sub\b.txt") "b`n"
+      if ($had) { Write-Utf8 (Join-Path $d $name) "old`n" }
+      $r = Invoke-Sut @{ Dir = $d; Worker = $put }
+      Check "K4[$tag] 非 git：變動照實列出，沒有漏看的地方" ($r.Code -eq 0 -and (Test-Has $r.Out ('：' + $tally)) -and -not (Test-Has $r.Out '其他 ') -and (Test-Line $r.Out "  $verb  $name") -and (Test-Line $r.Out '  新增  sub\new.txt') -and -not (Test-Has $r.Out '沒比對到')) $r.Ctx
+      if ($had) { Check "K5[$tag] 非 git：基準逐筆寫進逐字稿" (($r.AtCall -match '(?m) ; entries: 3\r?$') -and ($r.AtCall -match "(?m)\t[0-9A-F]{16}\t$name\r?$") -and ($r.AtCall -match '(?m)\t[0-9A-F]{16}\tsub\\b\.txt\r?$')) ("atCall=" + $r.AtCall) }
+    }
+  }
+  # 跳過的資料夾也以路徑為鍵。連結用完就移除，免得清理時跟進去。
+  $d = New-Dir "kskip"; $late = Join-Path $d "late"; $keysLink = Join-Path $d "keys"
+  $null = & cmd.exe /d /c mklink /J $keysLink $outside
+  try { $r = Invoke-Sut @{ Dir = $d; Worker = ("fs.symlinkSync(" + (ConvertTo-Json $outside) + ",'late','junction');") } }
+  finally { foreach ($l in @($keysLink, $late)) { if (Test-Path -LiteralPath $l) { [System.IO.Directory]::Delete($l) } } }
+  Check "K6 名為 keys 的連結：派工前後跳過的都列出" (Test-Has $r.Out '沒比對到：2 個資料夾：keys（連結，不跟進）、late（收工後連結，不跟進）') $r.Ctx
+  Check "K7 名為 keys 的連結：基準寫明跳過" ($r.AtCall -match '(?m)^skipped: keys（連結，不跟進）\r?$') ("atCall=" + $r.AtCall)
+
   Write-Output "§D 摘要的其他形式"
   $dD = New-Dir "plainD"
   $r = Invoke-Sut @{ Dir = $dD; Last = ('HEAD-MARK' + ('x' * 6000) + 'TAIL-MARK') }
@@ -731,7 +771,7 @@ fs.writeFileSync('.gitattributes', '* filter=\n');
   foreach ($h in $hits) { Stop-Process -Id $h.ProcessId -Force -ErrorAction SilentlyContinue }   # 都是本測試啟動的 stub（檔名含本次隨機碼）
 
   # 案數守衛：只證明沒少跑案。
-  $expected = 146
+  $expected = 172
   $ran = $script:pass + $script:fail
   Check "案數守衛：實跑 $expected 案" ($ran -eq $expected) ("實跑=" + $ran)
 }
