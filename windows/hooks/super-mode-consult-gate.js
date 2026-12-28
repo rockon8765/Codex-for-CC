@@ -72,9 +72,10 @@ const CODEX_CALL_RE = /^\s*(?:&\s*)?(?:"(?:[^"\u201c-\u201e`$\r\n]|\$(?!\())*|'[
 const CODEX_SAFE_TAIL_RE = /(?:\|\s*(?:Out-String(?:\s+-Width\s+\d+)?|Out-Host|(?:Select-Object|select)\s+-Last\s+\d+|tail\s+(?:-n\s*)?-?\d+)|[;\r\n]\s*(?:(?:echo|Write-Output|Write-Host)\s+)?(?:"[\w .:=-]*\$(?:LASTEXITCODE|\?)"|\$(?:LASTEXITCODE|\?)))\s*$/i;
 
 // git 全域選項的值是一個完整的 shell 字，引號可以接在中間（-c user.name="A B"、-C x/"my repo"）。
-// 含跳脫引號或彎引號的值（O\'Connor）照第一種切會斷錯，所以另用第二種：不是引號開頭就一路吃到空白。
+// 含跳脫引號或彎引號的值（O\'Connor）照第一種切會斷錯，所以另用第二種：引號開頭的取到收尾引號，其他一路吃到空白。
+// 第二種也要認得引號開頭的值，同一條指令混用兩種值時（-C "repo" -c user.name=O\'Connor）才接得下去。
 // 兩種分開比，不能併進同一個群組：每個字元只有一種切法才不會指數回溯。只用來認收尾與破壞性動詞。
-const GIT_VALUES = [String.raw`(?:"[^"]*"|'[^']*'|[^\s"'])+`, String.raw`[^\s"']\S*`];
+const GIT_VALUES = [String.raw`(?:"[^"]*"|'[^']*'|[^\s"'])+`, String.raw`(?:"[^"]*"|'[^']*'|[^\s"']\S*)`];
 // 唯讀判定用嚴格版：引號裡有空白、反斜線接空白或引號、彎引號，都不算唯讀。各家 shell 的切法不同，切錯會把值裡的字當成
 // 子指令：git -c user.name="Release Version Bot" push 會變成 git version。
 const GIT_VALUE_STRICT = String.raw`(?:"(?:[^"\s\\]|\\(?!"))*"|'[^'\s]*'|[^\s"'\\\u2018-\u201f]|\\(?![\s"']))+`;
