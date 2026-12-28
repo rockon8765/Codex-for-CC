@@ -284,7 +284,7 @@ function Get-DirState([string]$cwd, $before) {
         elseif ($top.Code -eq 0 -and $top.Out.Trim()) {
           $rootPath = $top.Out.Trim().Replace('/', '\')
           $s = Get-GitScan $git.Source $cwd $rootPath
-          $state = @{ Mode = 'git'; Root = $rootPath; Files = $s.Files; Head = $s.Head; Warn = $s.Warn; Skipped = $null; Git = $git.Source; GitDir = (Get-GitDirPath $git.Source $cwd) }
+          $state = @{ Mode = 'git'; Root = $rootPath; Files = $s.Files; Head = $s.Head; Warn = $s.Warn; Skipped = $null; Git = $git.Source; GitDir = (Get-GitDirPath $git.Source $cwd); Subs = @(Get-SubmodulePaths $git.Source $rootPath) }
         }
       }
       catch { $state = $null }
@@ -337,8 +337,10 @@ function Get-MoveKey([string]$from, $r) { return ($from + '|' + $r.Len + '|' + $
 function Get-MovedPaths($arrived, $vanished, $old, $ctx) {
   $here = New-Object System.Collections.Hashtable ([StringComparer]::Ordinal)
   $lost = New-Object System.Collections.Hashtable ([StringComparer]::Ordinal)
+  $lostBy = New-Object System.Collections.Hashtable ([StringComparer]::Ordinal)   # Key → 雜湊（沒算的是空字串）→ 檔數
   $keys = New-Object System.Collections.Hashtable ([StringComparer]::Ordinal)
   $byHash = New-Object System.Collections.Hashtable ([StringComparer]::Ordinal)   # Key → 雜湊 → 檔數
+  $short = New-Object System.Collections.Hashtable ([StringComparer]::Ordinal)    # Key → 靠內容對不上、要拿讀不到的檔來補的數量
   foreach ($x in $arrived) {
     if (-not $here.ContainsKey($x.Key)) { $here[$x.Key] = New-Object 'System.Collections.Generic.List[object]' }
     $here[$x.Key].Add($x)
@@ -346,20 +348,28 @@ function Get-MovedPaths($arrived, $vanished, $old, $ctx) {
   foreach ($k in $vanished) {
     # From：派工前就更名過，這次又改名。未追蹤的檔只是和來源同名，不拿檔名當來源。
     $keys[$k] = @(@($(if ($old[$k].Code -ne '??') { $k }), $old[$k].From) | Where-Object { $_ } | ForEach-Object { Get-MoveKey $_ $old[$k] })
-    foreach ($x in $keys[$k]) { foreach ($y in @($x, ($x + '|' + $old[$k].Hash))) { $lost[$y] = 1 + [int]$lost[$y] } }
+    foreach ($x in $keys[$k]) {
+      $lost[$x] = 1 + [int]$lost[$x]
+      if (-not $lostBy.ContainsKey($x)) { $lostBy[$x] = @{} }
+      $h = [string]$old[$k].Hash; $lostBy[$x][$h] = 1 + [int]$lostBy[$x][$h]
+    }
   }
   foreach ($k in $vanished) {
     foreach ($x in $keys[$k]) {
       # 有雜湊的只和內容相同的爭；沒有雜湊的分不出內容，兩邊都算。
-      $need = $(if ($old[$k].Hash) { [int]$lost[$x + '|' + $old[$k].Hash] + [int]$lost[$x + '|'] } else { $lost[$x] })
+      $need = $(if ($old[$k].Hash) { [int]$lostBy[$x][$old[$k].Hash] + [int]$lostBy[$x][''] } else { $lost[$x] })
       if (-not $here.ContainsKey($x) -or $here[$x].Count -lt $need) { continue }
       $same = $here[$x].Count
       if ($old[$k].Hash) {
         if (-not $byHash.ContainsKey($x)) {
           $byHash[$x] = @{}
           foreach ($f in $here[$x]) { $h = Get-NewHash $f.Rec $f.Full $ctx; $byHash[$x][$h] = 1 + [int]$byHash[$x][$h] }
+          $short[$x] = 0
+          foreach ($h in $lostBy[$x].Keys) { if ($h) { $short[$x] += [Math]::Max(0, $lostBy[$x][$h] - [int]$byHash[$x][$h]) } }
         }
-        $same = [int]$byHash[$x][$old[$k].Hash] + [int]$byHash[$x]['']
+        $same = [int]$byHash[$x][$old[$k].Hash]
+        # 收工後讀不到內容的檔只能抵一次：總數夠、又補得滿全部的缺才算數，不然兩份內容不同的檔會拿同一個去抵。
+        if ($here[$x].Count -ge $lost[$x] -and [int]$byHash[$x][''] -ge $short[$x]) { $same += [int]$byHash[$x][''] }
       }
       if ($same -ge $need) { $k; break }
     }
@@ -381,8 +391,8 @@ function Compare-DirState($b, $a) {
   $replaced = New-Object 'System.Collections.Generic.List[string]'   # 派工前就有別的檔、這次被更名來的檔接手的路徑
   $arrivedFrom = & $newSet
   $cleanLost = & $newSet   # 派工前沒有修改（不在 status 裡）、這次不見了的更名來源
-  $subs = & $newSet   # submodule，衝突中的也在內
-  foreach ($p in $a.Subs) { [void]$subs.Add($p) }
+  $subs = & $newSet   # submodule，衝突中的也在內；這次才移出索引的，只有派工前的清單看得到
+  foreach ($side in @($b, $a)) { foreach ($p in $side.Subs) { [void]$subs.Add($p) } }
   $noteSource = { param($p) if ($p -and -not $b.Files.ContainsKey($p) -and -not $movedFrom.Contains($p) -and -not (& $isThere $p)) { [void]$cleanLost.Add($p) } }
   foreach ($k in $a.Files.PSBase.Keys) {
     $new = $a.Files[$k]
@@ -464,7 +474,7 @@ function Compare-DirState($b, $a) {
   if ($b.Mode -eq 'git') {
     $notes.Add('.gitignore 忽略的檔')
     # 巢狀 repo 與 submodule 的內容一律沒看（見 Get-GitScan 上面的安全說明）；在 status 裡只是一個資料夾，看得到的只有狀態碼。
-    $nested = @(@($a.Files.PSBase.Keys | Where-Object { $a.Files[$_].Len -lt 0 -and $a.Files[$_].Code -notmatch 'D|U|AA' }) + $a.Subs | Select-Object -Unique)
+    $nested = @(@($a.Files.PSBase.Keys | Where-Object { $a.Files[$_].Len -lt 0 -and $a.Files[$_].Code -notmatch 'D|U|AA' }) + @($subs) | Select-Object -Unique)
     if ($nested.Count) { $notes.Add('巢狀 repo／submodule 的內容：' + (@($nested | Select-Object -First 5) -join '、') + $(if ($nested.Count -gt 5) { '…' } else { '' })) }
     $warn = @(@($b.Warn) + @($a.Warn) | Where-Object { $_ } | Select-Object -Unique)
     if ($warn.Count) { $notes.Add('git status 有警告，那些地方可能沒看到：' + (@($warn | Select-Object -First 5 | ForEach-Object { $_.Substring(0, [Math]::Min(200, $_.Length)) }) -join '、') + $(if ($warn.Count -gt 5) { '…' } else { '' })) }
