@@ -554,6 +554,22 @@ fs.writeFileSync('.gitattributes', '* filter=evil\n'); fs.writeFileSync('s.txt',
   $dG = New-Super "super5"; Move-Item -LiteralPath (Join-Path $dG "sub") -Destination (Join-Path $root "gonesub")
   $r = Invoke-Sut @{ Dir = $dG; Worker = "$gitIn g('rm','-q','--cached','sub'); g('init','-q','sub');" }
   Check "S34 派工前資料夾就不在了、這次新建 repo ⇒ 新增" (Test-Line $r.Out '  新增  sub/') $r.Ctx
+  # 派工前就有的未追蹤巢狀 repo：status 列成 nest/，git add 後改列 nest，資料夾一直都在。
+  function New-Nested([string]$name) {
+    $d = New-Dir $name; Write-Utf8 (Join-Path $d "a.txt") "one`n"
+    Invoke-Git $d init -q; Invoke-Git $d add -A; Invoke-Git $d commit -q -m init
+    $nest = New-Dir ($name + "\nest"); Write-Utf8 (Join-Path $nest "n.txt") "n`n"
+    Invoke-Git $nest init -q; Invoke-Git $nest add -A; Invoke-Git $nest commit -q -m init
+    return $d
+  }
+  $dE = New-Nested "nested1"
+  $r = Invoke-Sut @{ Dir = $dE; Worker = "$gitIn g('add','nest');" }
+  $st = @(& $gitCmd.Source -C $dE status --porcelain) -join '|'
+  Check "S36 未追蹤的巢狀 repo 被 git add ⇒ 不說成刪除" ($st -eq 'A  nest' -and (Test-Has $r.Out '新增 1、修改 0、刪除 0、其他 1') -and (Test-Line $r.Out '  新增  nest') -and (Test-Line $r.Out '  不再是未提交變更（改回 HEAD 或已 commit）  nest/')) ($r.Ctx + ' st=' + $st)
+  $r = Invoke-Sut @{ Dir = (New-Nested "nested2"); Worker = "fs.rmSync('nest', { recursive: true, force: true });" }
+  Check "S37 對照：巢狀 repo 真的被刪掉 ⇒ 刪除" ((Test-Line $r.Out '  刪除  nest/') -and (Test-Has $r.Out '新增 0、修改 0、刪除 1')) $r.Ctx
+  $r = Invoke-Sut @{ Dir = (New-Nested "nested3"); Worker = "fs.rmSync('nest', { recursive: true, force: true }); fs.writeFileSync('nest', 'file\n');" }
+  Check "S38 對照：巢狀 repo 換成同名的檔 ⇒ 刪除與新增都列" ((Test-Line $r.Out '  刪除  nest/') -and (Test-Line $r.Out '  新增  nest') -and (Test-Has $r.Out '新增 1、修改 0、刪除 1')) $r.Ctx
   $noSub = New-SutCopy "sut-nosub" 0 $true "--untracked-files=all --ignore-submodules=dirty'" "--untracked-files=all'"
   $r = Invoke-Sut @{ Dir = (New-Super "super2"); Sut = $noSub; Worker = $evilSub }
   Check "S4 對照：拿掉 --ignore-submodules=dirty，S2 的陷阱就會執行" ((Test-Pwned) -and $r.Code -eq 0 -and $r.Ran -eq 1) $r.Ctx
@@ -813,7 +829,7 @@ fs.writeFileSync('.gitattributes', '* filter=\n');
   foreach ($h in $hits) { Stop-Process -Id $h.ProcessId -Force -ErrorAction SilentlyContinue }   # 都是本測試啟動的 stub（檔名含本次隨機碼）
 
   # 案數守衛：只證明沒少跑案。
-  $expected = 183
+  $expected = 186
   $ran = $script:pass + $script:fail
   Check "案數守衛：實跑 $expected 案" ($ran -eq $expected) ("實跑=" + $ran)
 }
