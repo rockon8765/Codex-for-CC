@@ -482,6 +482,9 @@ function Compare-DirState($b, $a) {
     if ($a.Files.ContainsKey($k)) { continue }
     if ($moved.Contains($k)) { continue }   # 上面已列成更名
     $there = & $isThere $k
+    # 派工前未追蹤、又不是檔案的是資料夾（巢狀 repo 列成 nest/，git add 後改列 nest）：資料夾還在就不是刪除。
+    # 只看這一種：派工前是檔案、現在變成同名資料夾的，原本的檔還是不在了。
+    if (-not $there -and $b.Files[$k].Code -eq '??' -and $b.Files[$k].Len -lt 0) { $there = [System.IO.Directory]::Exists([System.IO.Path]::Combine($b.Root, $k.Replace('/', '\'))) }
     # 派工前就不在了，這次只是 git 把它認成更名的來源。
     if (-not $there -and $b.Files[$k].Len -lt 0 -and ($sources.Contains($k) -or ($b.Files[$k].From -and $sources.Contains($b.Files[$k].From)))) { continue }
     if (-not $there -and ($b.Mode -eq 'files' -or $b.Files[$k].Code -eq '??' -or $b.Files[$k].Len -ge 0)) { $n.Del++; $lines.Add('刪除  ' + $k) }
