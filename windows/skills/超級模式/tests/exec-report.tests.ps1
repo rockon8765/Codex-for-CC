@@ -570,6 +570,16 @@ fs.writeFileSync('.gitattributes', '* filter=evil\n'); fs.writeFileSync('s.txt',
   Check "S37 對照：巢狀 repo 真的被刪掉 ⇒ 刪除" ((Test-Line $r.Out '  刪除  nest/') -and (Test-Has $r.Out '新增 0、修改 0、刪除 1')) $r.Ctx
   $r = Invoke-Sut @{ Dir = (New-Nested "nested3"); Worker = "fs.rmSync('nest', { recursive: true, force: true }); fs.writeFileSync('nest', 'file\n');" }
   Check "S38 對照：巢狀 repo 換成同名的檔 ⇒ 刪除與新增都列" ((Test-Line $r.Out '  刪除  nest/') -and (Test-Line $r.Out '  新增  nest') -and (Test-Has $r.Out '新增 1、修改 0、刪除 1')) $r.Ctx
+  $r = Invoke-Sut @{ Dir = (New-Nested "nested4"); Worker = "fs.rmSync('nest/.git', { recursive: true, force: true });" }
+  Check "S39 巢狀 repo 的 .git 不見了、資料夾還在 ⇒ 刪除" ((Test-Line $r.Out '  刪除  nest/（裡面的 .git 不見了，已經不是 repo；資料夾還在）') -and (Test-Has $r.Out '新增 1、修改 0、刪除 1')) $r.Ctx
+  $r = Invoke-Sut @{ Dir = (New-Nested "nested5"); Worker = "fs.rmSync('nest', { recursive: true, force: true }); fs.mkdirSync('nest'); fs.writeFileSync('nest/other.txt', 'x\n');" }
+  Check "S40 整個刪掉、原路徑改成普通資料夾 ⇒ 刪除" ((Test-Line $r.Out '  刪除  nest/（裡面的 .git 不見了，已經不是 repo；資料夾還在）') -and (Test-Line $r.Out '  新增  nest/other.txt')) $r.Ctx
+  $dE = New-Nested "nested6"
+  $r = Invoke-Sut @{ Dir = $dE; Worker = "$gitIn g('add','nest'); g('-c','user.name=t','-c','user.email=t@example.invalid','-c','commit.gpgsign=false','commit','-qm','nest');" }
+  $st = @(& $gitCmd.Source -C $dE status --porcelain) -join '|'
+  Check "S41 對照：commit 成 submodule ⇒ 不說成刪除" ($st -eq '' -and (Test-Has $r.Out '刪除 0') -and (Test-Line $r.Out '  不再是未提交變更（改回 HEAD 或已 commit）  nest/')) ($r.Ctx + ' st=' + $st)
+  $r = Invoke-Sut @{ Dir = (New-Nested "nested7"); Worker = "fs.rmSync('nest/.git', { recursive: true, force: true }); for (let i = 0; i < 40; i++) fs.writeFileSync('nest/f' + i + '.txt', 'x');" }
+  Check "S42 新增的檔超過摘要上限，也看得到 .git 不見了" (Test-Line $r.Out '  刪除  nest/（裡面的 .git 不見了，已經不是 repo；資料夾還在）') $r.Ctx
   $noSub = New-SutCopy "sut-nosub" 0 $true "--untracked-files=all --ignore-submodules=dirty'" "--untracked-files=all'"
   $r = Invoke-Sut @{ Dir = (New-Super "super2"); Sut = $noSub; Worker = $evilSub }
   Check "S4 對照：拿掉 --ignore-submodules=dirty，S2 的陷阱就會執行" ((Test-Pwned) -and $r.Code -eq 0 -and $r.Ran -eq 1) $r.Ctx
@@ -829,7 +839,7 @@ fs.writeFileSync('.gitattributes', '* filter=\n');
   foreach ($h in $hits) { Stop-Process -Id $h.ProcessId -Force -ErrorAction SilentlyContinue }   # 都是本測試啟動的 stub（檔名含本次隨機碼）
 
   # 案數守衛：只證明沒少跑案。
-  $expected = 186
+  $expected = 190
   $ran = $script:pass + $script:fail
   Check "案數守衛：實跑 $expected 案" ($ran -eq $expected) ("實跑=" + $ran)
 }

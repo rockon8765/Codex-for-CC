@@ -894,7 +894,7 @@ function readOnlyBlocker(cmd, tool) {
   if (tool === "PowerShell" && hasUnsafePowerShellCall(c)) return "PowerShell 腳本區塊或 & (…) 裡的指令";
   const seg = commandSegments(c).find((t) => t && !isReadOnlySegment(t));
   if (seg) return "「" + describeSegment(seg) + "」這一段，它不在唯讀白名單";
-  return shellCommands(c, tool).some(isExplicitGitWrite) ? "git 會寫入的參數(--output、reflog expire 這類)" : "";
+  return hasExplicitGitWrite(c, tool) ? "git 會寫入的參數(--output、reflog expire 這類)" : "";
 }
 
 function isReadOnlySegment(seg) {
@@ -997,9 +997,12 @@ function commandSegments(c) {
 // 上面的切段不辨識引號，git diff -G'puts|printf' --output=x、git reflog "expire" 會漏掉。這裡照 shell 的規則切成指令與引數
 // （去掉引號與註解），只用來找 git 明示會寫入的寫法；找不到不代表唯讀。# 只在字的開頭是註解：fix\ #123 是一個字。
 // PowerShell 的反斜線不跳脫、彎引號也算引號、大括號在字中間也會斷字（${x} 除外）；它的跳脫字元是反引號，出現就不算唯讀，走不到這裡。
-const BASH_LEXER = shellLexer(String.raw`\\[^]|'[^']*'|"(?:\\[^]|[^"\\])*"`, "()", String.raw`'"\\`);
+const BASH_QUOTED = String.raw`\\[^]|'[^']*'|"(?:\\[^]|[^"\\])*"`;
+const BASH_LEXER = shellLexer(BASH_QUOTED, "()", String.raw`'"\\`);
+// ${…} 不跨左大括號（名稱裡的要用反引號跳脫），沒閉合時才不會每個都掃到結尾
+const POWERSHELL_QUOTED = String.raw`\$\{[^{}]*\}|['\u2018-\u201b](?:[^'\u2018-\u201b]|['\u2018-\u201b]{2})*['\u2018-\u201b]|["\u201c-\u201e](?:[^"\u201c-\u201e]|["\u201c-\u201e]{2})*["\u201c-\u201e]`;
 const POWERSHELL_LEXER = shellLexer(
-  String.raw`\$\{[^}]*\}|['\u2018-\u201b](?:[^'\u2018-\u201b]|['\u2018-\u201b]{2})*['\u2018-\u201b]|["\u201c-\u201e](?:[^"\u201c-\u201e]|["\u201c-\u201e]{2})*["\u201c-\u201e]`,
+  POWERSHELL_QUOTED,
   "(){}",
   String.raw`'"\u2018-\u201e`
 );
@@ -1035,8 +1038,19 @@ const GIT_VALUE_OPTIONS = new Set((
 ).split(" "));
 const GIT_BUNDLED_SEARCH = /^-[abpsuwzDRW]+[GSIO]$/; // -pS 等於 -p -S；其他字母（-ES）不會把下一個引數當成值
 const GIT_LOG_VALUE_OPTION = /^(-L|--decorate-refs(-exclude)?|-q[abpsuwzDRW]*[GSIO])$/; // git diff 遇到這些不吃值，後面的 --output 會寫檔
-function isExplicitGitWrite(words) {
-  const git = /^env(\.exe)?$/i.test(words[0] || "") ? words.slice(words.findIndex((w) => /^git$/i.test(w))) : words;
+// env 前綴後面從哪裡開始是 git。選項認不全，所以從第一個 git 看起；它可能是 -u 的值，再從下一個看一次。
+// 只有選項全部認得、後面確定是 grep 的才放過：env LC_ALL=C grep -e git -e '--output' 是搜尋。
+const ENV_KNOWN_ARG = /^(?:-[i0]?|--ignore-environment|--null|-u\w+|--unset=\w+|\w+=[^$]*)$/;
+function gitCandidates(words) {
+  if (!/^env(\.exe)?$/i.test(words[0] || "")) return [words];
+  let at = 1;
+  while (ENV_KNOWN_ARG.test(words[at] || "") || (words[at] === "-u" && /^\w+$/.test(words[at + 1] || ""))) at += words[at] === "-u" ? 2 : 1;
+  if (/^(?:[ef]?grep|rg)$/i.test(words[at] || "")) return [];
+  const isGit = (w) => /^git$/i.test(w);
+  const starts = [words.findIndex(isGit), words.findIndex((w, i) => isGit(w) && !/^(?:-\w*u|--unset)$/.test(words[i - 1]))];
+  return starts.filter((i) => i > 0).map((i) => words.slice(i));
+}
+function isExplicitGitWrite(git) {
   if (!/^git$/i.test(git[0] || "")) return false;
   let at = 1;
   while (/^-/.test(git[at] || "")) at += /^-c$/i.test(git[at]) ? 2 : 1; // -C 目錄、-c 設定
@@ -1050,6 +1064,24 @@ function isExplicitGitWrite(words) {
     if (takesValue(git[i]) && git[i + 1] !== "--") i++; // git 先找 --，不會把它當成值
   }
   return false;
+}
+
+// 切詞器不懂輸入重導向、續行與 PowerShell 的屬性存取，遇到就會把後面的引數看錯位。原樣看一次，去掉這些再看一次，
+// 任一種讀法會寫就算：多看只會多擋，不會比只看原樣寬鬆。引號與註解裡的不動。
+const BASH_REDIRECT_RE = new RegExp(
+  String.raw`(\\\n)|${BASH_QUOTED}|(?<=^|[\s;|&()])#[^\r\n]*|((?<=^|[\s;|&()])(?:\{\w+\}|\d+))?(<<<|<<-?|<&|<)(?:[^\S\r\n]|\\\n)*(?:${BASH_QUOTED}|[^\s;|&<()'"\\])*`,
+  "g"
+);
+const PS_MEMBER = String.raw`(?:(?:\.|::)\w+|\[[\w'"$-]*\])+`; // (…).Path、(…)[0].Name、$p.Trim(
+const PS_MEMBER_RE = new RegExp(String.raw`${POWERSHELL_QUOTED}|(?<=^|[\s;|&(){}])#[^\r\n]*|(\)${PS_MEMBER})(\()?|(\$\w+(?::\w+)?${PS_MEMBER}\()`, "g");
+function commandReadings(c, tool) {
+  if (tool === "PowerShell") return [c, c.replace(PS_MEMBER_RE, (m, close, call, open) => (close ? (call ? ";" : ")") : open ? "(" : m))];
+  // 10<、{fd}< 的前半是引數還是 fd，bash 3.2、bash 5 與 zsh 各不相同，留著與拿掉都看
+  const strip = (keepFd) => c.replace(BASH_REDIRECT_RE, (m, joined, fd, redirect) => (joined ? "" : redirect ? ((keepFd && fd) || "") + " " : m));
+  return [c, strip(true), strip(false)];
+}
+function hasExplicitGitWrite(c, tool) {
+  return [...new Set(commandReadings(c, tool))].some((r) => shellCommands(r, tool).some((words) => gitCandidates(words).some(isExplicitGitWrite)));
 }
 
 // 接回續行。看工具：PowerShell 是反引號加換行，bash 是反斜線加 LF（接 CRLF 不算）。前面要有空白，才不會把兩個反斜線或

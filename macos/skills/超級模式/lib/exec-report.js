@@ -60,7 +60,7 @@ function tooWide(dir) {
 }
 
 // ── 比對結果 ─────────────────────────────────────────────────────────────────
-const newDiff = () => ({ add: [], mod: [], modDirty: [], replaced: [], del: [], meta: [], other: [], lost: [], hints: [], notes: [], how: '' });
+const newDiff = () => ({ add: [], mod: [], modDirty: [], replaced: [], del: [], delRepo: [], meta: [], other: [], lost: [], hints: [], notes: [], how: '' });
 const firstFew = (a) => a.slice(0, 5).join('、') + (a.length > 5 ? '…' : '');
 // 大小或 mtime 不同＝修改；只有 ctime 不同另外算：權限、擴充屬性、雲端同步都會改 ctime，也可能是改完內容又還原時間。
 const changed = (a, b) => {
@@ -71,6 +71,7 @@ const changed = (a, b) => {
 function render(d) {
   const by = (label, list, tail = '') => [...list].sort().map((k) => `  ${label}  ${printable(k)}${tail}`);
   const lines = [
+    ...by('刪除', d.delRepo, '（裡面的 .git 不見了，已經不是 repo；資料夾還在）'), // 排最前面：裡面的檔會改列新增，可能多到把它擠出摘要
     ...d.other.map(([label, k]) => `  ${label}  ${printable(k)}`),
     ...by('新增', d.add),
     ...by('修改', d.mod),
@@ -78,7 +79,7 @@ function render(d) {
     ...by('修改', d.replaced, '（派工前就有未提交的變更；原內容可能被更名來的檔蓋掉）'),
     ...by('刪除', d.del),
   ];
-  const n = `新增 ${d.add.length}、修改 ${d.mod.length + d.modDirty.length + d.replaced.length}、刪除 ${d.del.length}${d.other.length ? `、其他 ${d.other.length}` : ''}`;
+  const n = `新增 ${d.add.length}、修改 ${d.mod.length + d.modDirty.length + d.replaced.length}、刪除 ${d.del.length + d.delRepo.length}${d.other.length ? `、其他 ${d.other.length}` : ''}`;
   const tail = [...d.hints];
   if (d.meta.length) tail.push(`另有 ${d.meta.length} 個檔只有 ctime 變（多半是權限、屬性或同步軟體，也可能是改完又還原時間）：${firstFew([...d.meta].sort().map(printable))}`);
   if (d.notes.length) tail.push(`沒比對到：${d.notes.join('；')}`);
@@ -380,6 +381,8 @@ function gitAfter(head, limits) {
     if (now.state === 'gone' && p.state === 'gone' && (sources.has(k) || (p.from && sources.has(p.from)))) continue; // 派工前就不在了，這次只是 git 把它認成更名的來源
     const wrote = now.st && (!p.st || changed(p.st, now.st) === 'mod') ? '；派工期間被寫過' : '';
     if (now.state === 'gone' ? p.state !== 'gone' : now.state === 'dir' && p.state === 'file') d.del.push(k);
+    // 結尾有 / 的是未追蹤的巢狀 repo。資料夾還在、裡面的 .git 不見了，就不是「改回 HEAD 或已 commit」。
+    else if (k.endsWith('/') && now.state === 'dir' && look(path.join(head.root, k, '.git')).state === 'gone') d.delRepo.push(k);
     else if (now.state === 'unreadable') d.other.push(['結果不明（收工後讀不到）', k]);
     else d.other.push([`不再是未提交變更（改回 HEAD、已 commit 或改成被忽略${wrote}）`, k]);
   }

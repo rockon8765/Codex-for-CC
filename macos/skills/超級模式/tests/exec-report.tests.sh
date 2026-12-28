@@ -635,6 +635,35 @@ newrepo gonesuper; g -c protocol.file.allow=always submodule add "$root/subsrc" 
 WORKER='git rm -q --cached sub; git init -q sub'
 run "$B" -q
 line  "S38 派工前資料夾就不在了、這次新建 repo ⇒ 新增"  "$OUT" "  新增  sub/"
+# 派工前就有的未追蹤巢狀 repo：status 列成 nest/。資料夾還在不代表 repo 還在，要看裡面的 .git。
+newnest() { newrepo "$1"; mkdir "$B/nest"; echo n > "$B/nest/n.txt"; git -C "$B/nest" init -q; B="$B/nest"; g add -A; g commit -m n; B="${B%/nest}"; }
+newnest nest1
+WORKER='rm -rf nest/.git'
+run "$B" -q
+line  "S40 巢狀 repo 的 .git 不見了 ⇒ 刪除"       "$OUT" "  刪除  nest/（裡面的 .git 不見了，已經不是 repo；資料夾還在）"
+has   "S41 裡面的檔改列新增"                   "$OUT" "新增 1、修改 0、刪除 1"
+newnest nest2
+WORKER='rm -rf nest; mkdir nest; echo x > nest/other.txt'
+run "$B" -q
+line  "S42 整個刪掉、原路徑改成普通資料夾 ⇒ 刪除"     "$OUT" "  刪除  nest/（裡面的 .git 不見了，已經不是 repo；資料夾還在）"
+newnest nest3
+WORKER='git add nest'
+run "$B" -q
+has   "S43 對照：被 git add ⇒ 不說成刪除"         "$OUT" "新增 1、修改 0、刪除 0、其他 1"
+newnest nest4
+WORKER='git add nest; git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm nest'
+run "$B" -q
+chk   "S44 前置：commit 成 submodule，status 是空的"  "$(git -C "$B" status --porcelain)" ""
+has   "S46 對照：commit 成 submodule ⇒ 不說成刪除"  "$OUT" "刪除 0"
+line  "S47 並說明它不再是未提交變更"             "$OUT" "  不再是未提交變更（改回 HEAD、已 commit 或改成被忽略）  nest/"
+newnest nest5
+WORKER='rm -rf nest'
+run "$B" -q
+line  "S45 對照：資料夾也刪了 ⇒ 刪除，不加註"       "$OUT" "  刪除  nest/"
+newnest nest6
+WORKER='rm -rf nest/.git; for i in $(seq 40); do echo x > nest/f$i.txt; done'
+run "$B" -q
+line  "S48 新增的檔超過摘要上限，也看得到 .git 不見了"   "$OUT" "  刪除  nest/（裡面的 .git 不見了，已經不是 repo；資料夾還在）"
 B="$super"
 WORKER="cd sub; rm -rf .git; git init -q; git add s.txt; git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm x; $EVIL"
 run "$B" -q
@@ -1002,7 +1031,7 @@ line  "F17 用留下的基準補做比對：新增"            "$RECOVER" "  新
 line  "F18 也看得到刪除"                      "$RECOVER" "  刪除  during.txt"
 pgrep -f "$LEAF" | while read -r pid; do kill "$pid" 2>/dev/null; done   # 都是本測試啟動的 stub（檔名含本次隨機碼）
 
-EXPECTED_CHECKS=381   # 只證明「沒少跑案」，不證明案子有牙齒
+EXPECTED_CHECKS=390   # 只證明「沒少跑案」，不證明案子有牙齒
 total=$((pass+fail))
 if [ "$total" -ne "$EXPECTED_CHECKS" ]; then no "案數守衛" "實跑 ${total}，預期 ${EXPECTED_CHECKS}"; fi
 echo "exec-report.tests: pass=${pass} fail=${fail}"

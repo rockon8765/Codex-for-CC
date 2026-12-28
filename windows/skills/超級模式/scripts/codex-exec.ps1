@@ -484,7 +484,19 @@ function Compare-DirState($b, $a) {
     $there = & $isThere $k
     # 派工前未追蹤、又不是檔案的是資料夾（巢狀 repo 列成 nest/，git add 後改列 nest）：資料夾還在就不是刪除。
     # 只看這一種：派工前是檔案、現在變成同名資料夾的，原本的檔還是不在了。
-    if (-not $there -and $b.Files[$k].Code -eq '??' -and $b.Files[$k].Len -lt 0) { $there = [System.IO.Directory]::Exists([System.IO.Path]::Combine($b.Root, $k.Replace('/', '\'))) }
+    if (-not $there -and $b.Files[$k].Code -eq '??' -and $b.Files[$k].Len -lt 0) {
+      $nestDir = [System.IO.Path]::Combine($b.Root, $k.Replace('/', '\'))
+      $there = [System.IO.Directory]::Exists($nestDir)
+      # 結尾有 / 的是巢狀 repo：資料夾還在、裡面的 .git 不見了，就不是「改回 HEAD 或已 commit」。讀不到不算不見。
+      $noRepo = $false
+      if ($there -and $k.EndsWith('/', [StringComparison]::Ordinal)) {
+        try { [void][System.IO.File]::GetAttributes([System.IO.Path]::Combine($nestDir, '.git')) }
+        catch [System.IO.FileNotFoundException], [System.IO.DirectoryNotFoundException] { $noRepo = $true }
+        catch {}
+      }
+      # 排最前面：裡面的檔會改列新增，可能多到把它擠出摘要。
+      if ($noRepo) { $n.Del++; $lines.Insert(0, '刪除  ' + $k + '（裡面的 .git 不見了，已經不是 repo；資料夾還在）'); continue }
+    }
     # 派工前就不在了，這次只是 git 把它認成更名的來源。
     if (-not $there -and $b.Files[$k].Len -lt 0 -and ($sources.Contains($k) -or ($b.Files[$k].From -and $sources.Contains($b.Files[$k].From)))) { continue }
     if (-not $there -and ($b.Mode -eq 'files' -or $b.Files[$k].Code -eq '??' -or $b.Files[$k].Len -ge 0)) { $n.Del++; $lines.Add('刪除  ' + $k) }
