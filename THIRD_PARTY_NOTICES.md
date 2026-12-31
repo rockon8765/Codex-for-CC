@@ -1,5 +1,7 @@
 # 第三方聲明（Third-Party Notices）
 
+**Linux 移植版**的 `linux-native/` 以 `macos/` 為基礎。以下各節列於 `macos/` 的來源、授權與改寫說明也適用於 `linux-native/` 的同名檔。移植時調整了 Linux 路徑、沙箱說明、系統指令、派工摘要及測試，保留原有告示與 schema。`linux/` 仍指舊版凍結快照。
+
 Codex-for-CC 本身依 Apache License 2.0 授權（見 [`LICENSE`](LICENSE)），上游的歸屬通知照錄在 [`NOTICE`](NOTICE)。本檔補充 NOTICE 沒有寫的細節：
 
 - 第 1、2 節：改寫或引用自上游的檔案，以及修改說明。這些部分與本專案同為 Apache-2.0，上游版權仍歸原權利人。Apache-2.0 §4(b) 要求被修改的檔案帶有修改告示；本檔是集中說明，各檔的告示分成下列三種：
