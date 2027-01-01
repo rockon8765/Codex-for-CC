@@ -1,0 +1,16 @@
+{
+  "_comment": "Linux 版。僅合併 hooks.PreToolUse 中的項目，保留既有設定，避免重複註冊。請先看 linux-native/README.md。若 Claude Code 的 PATH 找不到 node，把 command 開頭的 node 改成 Node 執行檔的絕對路徑。",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell|Monitor|RemoteTrigger|PushNotification|CronCreate|CronDelete|Artifact|ScheduleWakeup|EnterWorktree|ExitWorktree|mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$HOME/.claude/hooks/super-mode-consult-gate.js\""
+          }
+        ]
+      }
+    ]
+  }
+}

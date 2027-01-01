@@ -27,6 +27,8 @@
 
 ## 平台版本
 
+**Linux 使用者**可以使用獨立的 [`linux-native/` 移植版](linux-native/README.md)。它採用新版的諮詢、派工摘要與清理流程，針對 GNU/Linux 調整路徑與系統指令。在 repo 根目錄跑 `bash linux-native/test.sh` 即可離線驗證。下文的凍結說明只適用於舊目錄 `linux/`。
+
 維護 [`windows/`](windows/) 與 [`macos/`](macos/)：同一個 skill，**設計上等價**，*實作機制*依平台翻譯（PowerShell vs bash、BOM 處理、stdin 佈線、BSD userland）。設計等價不等於已驗證等價；逐批驗證紀錄見 [`docs/history/verification-log.md`](docs/history/verification-log.md)，那是當時的觀測，不是現況。
 
 [`linux/`](linux/) 已於 2026-10-14 **凍結**：不修、不驗收、不提供支援，[`docs/AI-INSTALL.md`](docs/AI-INSTALL.md) 在 Linux 會停止。最終快照是 commit `80c60a8`；與現行版本的差異見下方「功能差距」。
@@ -131,12 +133,13 @@ hook 也會自癒：超過 8 小時的旗標會被視為殘留並自動移除。
 
 ## 安裝
 
-**安裝流程的唯一真相是 [`docs/AI-INSTALL.md`](docs/AI-INSTALL.md)。** 把 repo 交給你的 AI 助手，說「照 `docs/AI-INSTALL.md` 安裝」即可：Claude Code 會自動讀根目錄 [`CLAUDE.md`](CLAUDE.md)、Codex 會自動讀 [`AGENTS.md`](AGENTS.md)，兩者都被導到同一份指引。手動安裝也照它做，**不要只把檔案複製過去**——它的順序是先驗證 repo 版本、備份既有安裝、安裝、驗證 live，失敗就回滾。
+**GNU/Linux 移植版僅支援手動部署**，請依 [`linux-native/README.md`](linux-native/README.md#設定與驗收) 操作。`docs/AI-INSTALL.md` 偵測到 Linux 時會停止，該文件的 hook 註冊判定表僅供查閱。
+
+**Windows 與 macOS** 的 AI 安裝和手動安裝都依 [`docs/AI-INSTALL.md`](docs/AI-INSTALL.md) 進行。把 repo 交給 AI 助手，說「照 `docs/AI-INSTALL.md` 安裝」即可。Claude Code 會讀根目錄 [`CLAUDE.md`](CLAUDE.md)，Codex 會讀 [`AGENTS.md`](AGENTS.md)。依序驗證 repo 版本、備份既有安裝、安裝、驗證安裝副本，失敗就回滾。
 
 開始前要知道：
 
 - **Windows 必須先裝 Git for Windows**，並通過 AI-INSTALL 步驟 0a 的檢查（輸出恰好一行 `GIT_BASH_OK`）。原因見「環境假設」。
-- **Linux 不適用**：AI-INSTALL 偵測到 Linux 就會停止（見「平台版本」）。
 - **hook 一律註冊在 `~/.claude/settings.json`**，不要用 `settings.local.json`——家目錄那份不是 user scope，只有從家目錄啟動 Claude Code 時才生效（[`docs/verify-settings-scope.md`](docs/verify-settings-scope.md)）。**2026-07-28 以前在 macOS／Linux 照舊指引裝過的人**，gate 可能從來沒被叫用過，先看 [`docs/MIGRATION-hook-settings-target.md`](docs/MIGRATION-hook-settings-target.md)。
 - **註冊 hook 那一步不是冪等的**：照字面重做會在 `settings.json` 多一筆重複的 gate。動手前先跑唯讀的 `node tools/probe-gate-registration.js`，照它的判定走（AI-INSTALL 步驟 2）。
 - **「Codex 討論夥伴」規則是建議的最後一步**（AI-INSTALL 步驟 5）：會改你的 `~/.claude/CLAUDE.md`，要先經你同意；前提是 Codex CLI 已登入可用（步驟 4 的 `codex-check`）。
@@ -183,6 +186,7 @@ hook 在 `super-mode on` 之前不作用，安裝它不會影響一般 session�
 ```
 windows/  macos/        # 兩個平台版本：skills/超級模式/（SKILL.md、scripts/、tests/、lib/）、hooks/、
                         #   settings.snippet.json、CLAUDE-global-rule.md（「Codex 討論夥伴」全域規則 snippet）
+linux-native/           # GNU/Linux 移植版，含獨立測試入口 test.sh
 linux/                  # 🧊 凍結快照（2026-10-14）
 docs/AI-INSTALL.md      # 安裝流程的唯一真相
 docs/                   # 現行參考：MIGRATION-*、verify-settings-scope、backlog（已知問題）、
