@@ -81,7 +81,7 @@ cat > "$root/stub/codex" <<'STUB'
 prev=""
 for a in "$@"; do
   printf '%s\n' "$a" >> "$FAKE_ARGV"
-  if [ "$prev" = "--output-last-message" ]; then echo "stub last message" > "$a"; fi
+  if [ "$prev" = "--output-last-message" ]; then echo '{"message":"stub last message"}' > "$a"; fi
   prev="$a"
 done
 cat > "$FAKE_STDIN"

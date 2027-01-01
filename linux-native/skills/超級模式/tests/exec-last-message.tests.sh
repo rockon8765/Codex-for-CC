@@ -13,7 +13,7 @@
 # 用法：bash exec-last-message.tests.sh [<codex-exec.sh>]
 #   參數只給牙齒檢查用（對舊版跑，應該要紅）；正式驗收不要帶。
 # ⚠️ 隔離：一律以 HOME=<暫存目錄> 與 PATH 上的 stub codex 執行，不碰真的 codex 與 ~/.claude。
-# ⚠️ 交付失敗用 PATH 上的 cp shim 注入（與 off-cleanup.tests.sh 的 rm shim 同慣例），不用 chmod。
+# 交付失敗時以唯讀目錄驗證舊檔仍完整，請用一般帳號執行。
 
 set -uo pipefail
 
@@ -22,9 +22,6 @@ SUT="${1:-$here/../scripts/codex-exec.sh}"
 [ -f "$SUT" ] || { echo "找不到受測腳本: ${SUT}" >&2; exit 2; }
 SUT_BASH="${SUT_BASH:-bash}"
 command -v "$SUT_BASH" >/dev/null 2>&1 || { echo "SUT_BASH 不可執行: ${SUT_BASH}" >&2; exit 2; }
-# ⚠️ 真程式路徑必須在改 PATH **之前**解析，否則 shim 會遞迴呼叫自己。
-REAL_CP="$(command -v cp)"
-[ -x "$REAL_CP" ] || { echo "解析不到真的 cp: ${REAL_CP}" >&2; exit 2; }
 
 root="$(mktemp -d)" || root=""
 case "$root" in
@@ -61,21 +58,23 @@ if [ "${FAKE_LOCK_LOG:-0}" = "1" ]; then chmod a-w "${lm%_last.txt}.txt"; fi
 echo "stub stdout line"
 printf '%s' "${FAKE_ERR:-}" >&2
 case "${FAKE_LAST:-write}" in
+  json) echo '{"ok": true}' > "$lm" ;;
+  bom) printf '\xEF\xBB\xBF{"ok":false}\n' > "$lm" ;;
+  malformed) printf '{"value":"\xFF"}\n' > "$lm" ;;
   write) printf 'FRESH\n' > "$lm" ;;
+  link|dir|parent)
+    printf 'FRESH\n' > "$lm"
+    case "$FAKE_LAST" in
+      link) ln -s "$FAKE_ROOT/prior" "$FAKE_ROOT/repo/out" ;;
+      dir) mkdir "$FAKE_ROOT/repo/out" ;;
+      parent) mv "$FAKE_ROOT/repo/sub" "$FAKE_ROOT/repo/old"; ln -s "$FAKE_ROOT/elsewhere" "$FAKE_ROOT/repo/sub" ;;
+    esac ;;
   blank) printf '  \n\n' > "$lm" ;;
   none)  ;;
 esac
 exit "${FAKE_EXIT:-0}"
 STUB
-cat > "$root/stub/cp" <<SHIM
-#!/usr/bin/env bash
-if [ "\${FAULT_CP:-0}" = "1" ]; then
-  echo "cp: injected failure" >&2
-  exit 1
-fi
-exec "$REAL_CP" "\$@"
-SHIM
-chmod +x "$root/stub/codex" "$root/stub/cp"
+chmod +x "$root/stub/codex"
 
 pass=0; fail=0; failed=""
 chk() { # chk <name> <got> <expected>
@@ -96,7 +95,7 @@ run() { # run <FAKE_LAST> <FAKE_EXIT> [額外參數...]
   safe_root || exit 2
   rm -rf "$logs"
   : > "$root/trace"
-  FAKE_TRACE="$root/trace" FAKE_LAST="$last" FAKE_EXIT="$ex" FAULT_CP="${FAULT_CP:-0}" \
+  FAKE_TRACE="$root/trace" FAKE_LAST="$last" FAKE_EXIT="$ex" FAKE_ROOT="$root" \
   HOME="$root/home" PATH="$root/stub:$PATH" \
     "$SUT_BASH" "$SUT" -d "$root/repo" -f "$root/brief.md" "$@" > "$root/o.txt" 2> "$root/e.txt"
   RC=$?
@@ -144,11 +143,14 @@ chkm "D5 訊息點名 -o 目標沒有更新"       "$ERR" "${target} 沒有更�
 
 echo "§E -o 指到舊檔、本次有產生 ⇒ 成功，目標換成本次內容"
 printf 'STALE\n' > "$target"
+ln "$target" "$root/prior"
 run write 0 -q -o "$target"
 chk  "E1 rc=0"                        "$RC" "0"
 chk  "E2 目標是本次內容"                "$(content "$target")" "FRESH"
 chk  "E3 摘要指到 -o 目標"              "$LM" "$target"
 chk  "E4 本次專屬檔也留著"              "$(content "$RUNLAST")" "FRESH"
+chk  "E5 原子替換保留原 inode 內容"        "$(content "$root/prior")" "STALE"
+chk  "E6 交付檔權限"                     "$(stat -c %a "$target")" "600"
 
 echo "§F -o 的目錄不存在／-o 是目錄 ⇒ 呼叫 codex 之前 exit 2"
 run write 0 -q -o "$root/no-such-dir/last.txt"
@@ -160,13 +162,50 @@ chk  "F4 codex 不該被呼叫"             "$RAN" "0"
 
 echo "§G 交付到 -o 失敗 ⇒ 46，訊息指出本次專屬檔"
 printf 'STALE\n' > "$target"
-FAULT_CP=1 run write 0 -q -o "$target"
+chmod a-w "$root/outdir"
+run write 0 -q -o "$target"
+chmod u+w "$root/outdir"
 chk  "G1 rc=46"                       "$RC" "46"
 chkm "G2 哨兵在 stderr"                "$ERR" "EXEC_OUTFILE_FAILED" 1
 chkm "G3 不得印 exec OK"               "$OUT" "exec OK" 0
 chk  "G4 本次專屬檔有內容"              "$(content "$RUNLAST")" "FRESH"
 chkm "G5 訊息指出本次專屬檔"            "$ERR" "$RUNLAST" 1
 chk  "G6 -o 舊檔原封不動"               "$(content "$target")" "STALE"
+
+echo "§M 派工期間更換目標時，保留舊檔與本次回覆"
+run link 0 -q -o "$root/repo/out"
+chk  "M1 不跟隨替換的連結"               "$RC $(content "$root/prior")" "46 STALE"
+chkm "M2 交付失敗哨兵"                   "$ERR" EXEC_OUTFILE_FAILED 1
+chk  "M3 留下本次回覆"                   "$(content "$RUNLAST")" FRESH
+run write 0 -q -o "$root/repo/out"
+chk  "M4 既有符號連結在派工前拒絕"         "$RC $RAN" "2 0"
+rm "$root/repo/out"
+run dir 0 -q -o "$root/repo/out"
+chk  "M5 不把輸出寫入同名目錄"           "$RC $(find "$root/repo/out" -mindepth 1 | wc -l)" "46 0"
+chk  "M6 無暫存殘留"                     "$(find "$root/repo" -name '.codex-out-*' | wc -l)" "0"
+mkdir "$root/repo/sub" "$root/elsewhere"
+run parent 0 -q -o "$root/repo/sub/reply"
+chk  "M7 上層目錄被替換，回覆與報告都不跟過去" "$RC $(find "$root/elsewhere" -mindepth 1 | wc -l)" "46 0"
+
+echo "§N 指定 -s 時先確認 JSON 才交付"
+echo '{"type":"object"}' > "$root/schema.json"
+echo '{"old":true}' > "$target"
+run write 0 -s "$root/schema.json" -o "$target"
+chk  "N1 純文字回覆拒絕交付" "$RC" 46
+chkm "N2 有 JSON 錯誤哨兵" "$ERR" EXEC_LAST_MESSAGE_INVALID_JSON 1
+chkm "N3 不回報成功" "$OUT" "exec OK" 0
+chk  "N4 保留上次 JSON" "$(content "$target")" '{"old":true}'
+run write 0 -s "$root/schema.json" -q
+chk  "N5 未指定 -o 也驗證" "$RC" 46
+run write 7 -s "$root/schema.json" -o "$target"
+chk  "N6 程序失敗保留原退出碼與原檔" "$RC $(content "$target")" '7 {"old":true}'
+run json 0 -q -s "$root/schema.json" -o "$target"
+chk  "N7 合法 JSON 原樣交付" "$RC $(content "$target")" '0 {"ok": true}'
+for fixture in bom malformed; do
+  run "$fixture" 0 -q -s "$root/schema.json" -o "$target"
+  chk  "N8[$fixture] 拒絕非預期位元組並保留交付檔" "$RC $(content "$target")" '46 {"ok": true}'
+  chkm "N9[$fixture] 錯誤分類" "$ERR" EXEC_LAST_MESSAGE_INVALID_JSON 1
+done
 
 echo "§H codex 非零 ⇒ 原樣傳回退出碼，並說明有沒有最終回覆"
 run write 7 -q
@@ -251,7 +290,7 @@ chk  "L1 退出碼"                       "$RC" "46"
 chkm "L2 說明逐字稿不可用"              "$ERR" "EXEC_TRANSCRIPT_UNAVAILABLE" 1
 chk  "L3 不得呼叫 codex"               "$RAN" "0"
 
-EXPECTED_CHECKS=68   # A4 + B5 + C3 + D5 + E4 + F4 + G6 + H11 + K11 + I5 + J7 + L3
+EXPECTED_CHECKS=88   # A4 + B5 + C3 + D5 + E6 + F4 + G6 + H11 + K11 + I5 + J7 + L3 + M7 + N11
 total=$((pass+fail))
 if [ "$total" -ne "$EXPECTED_CHECKS" ]; then
   fail=$((fail+1)); failed="$failed

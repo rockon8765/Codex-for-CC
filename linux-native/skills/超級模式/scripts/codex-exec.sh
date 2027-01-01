@@ -17,7 +17,7 @@
 #   -q  quiet：stdout 只印摘要、不回灌逐字稿
 #   -o  派工成功時，最終回覆另存一份到這個路徑。codex 一律先寫本次專屬的
 #       ~/.claude/super-mode-logs/codex_exec_<ts>_last.txt（--output-last-message），exit 0、逐字稿完整、
-#       確認有內容才複製過去；失敗時這個檔不動，本次回覆只留在 _last.txt。
+#       確認有內容才原子替換一般檔案。失敗時保留原檔，本次回覆只留在 _last.txt。
 #   -s  JSON schema 檔路徑（--output-schema）：讓最終回覆符合固定結構、好機器驗收
 #   --single-agent     限定 worker 單人執行（傳 --no-subagents）；CLI 不認得這個旗標就停下、不派工
 #   --no-worker-rules  不自動附 references/worker-rules.md（角色、寫入範圍、動作安全、分工、沙箱限制）。
@@ -26,7 +26,7 @@
 # 逐字稿 ~/.claude/super-mode-logs/codex_exec_<ts>.txt 的段落依序是 DISPATCH、BASELINE（呼叫 codex 之前就寫好）、
 # CODEX OUTPUT、STDERR（codex 結束後才寫）、CHANGES（派工前後的檔案差異）。
 # 退出碼：原樣傳回 codex 的退出碼。46＝逐字稿或暫存 I/O 有問題（EXEC_TRANSCRIPT_*）、codex 回 0 但沒有本次最終回覆
-# （EXEC_LAST_MESSAGE_MISSING），或寫不進 -o（EXEC_OUTFILE_FAILED）。2＝參數不合，沒有呼叫 codex。
+# （EXEC_LAST_MESSAGE_MISSING）、-s 回覆無法解析（EXEC_LAST_MESSAGE_INVALID_JSON），或寫不進 -o（EXEC_OUTFILE_FAILED）。2＝參數不合，沒有呼叫 codex。
 # stderr 沒有「開始派工」那一行，就代表沒有呼叫 codex（簡報檔不存在、選項缺值時退出碼是 1）。
 set -euo pipefail
 unset CDPATH   # 解析 -d、-s 與腳本的相對路徑時，一律以當前目錄為準
@@ -83,9 +83,14 @@ fi
 # -o：目標在呼叫 codex **之前**就驗（2026-11-18）。等派工跑完才發現寫不進去，worker 已經改完檔了。
 # 相對路徑以呼叫端的 cwd 解析（交付由本腳本做，不再交給 codex 配合 -C 解讀）。
 if [ -n "$outfile" ]; then
-  [ ! -d "$outfile" ] || { echo "-o 必須是檔案路徑，這是目錄: ${outfile}" >&2; exit 2; }
-  out_dir="$(dirname -- "$outfile")"
-  [ -d "$out_dir" ] || { echo "-o 的目錄不存在: ${out_dir}" >&2; exit 2; }
+  if [[ "$outfile" == */ || -L "$outfile" || ( -e "$outfile" && ! -f "$outfile" ) ]]; then
+    echo "-o 只接受一般檔案路徑: ${outfile}" >&2; exit 2
+  fi
+  out_dir=.
+  if [[ "$outfile" == */* ]]; then out_dir="${outfile%/*}"; out_dir="${out_dir:-/}"; fi
+  if [[ ! -d "$out_dir" ]] || ! out_dir_id="$(stat -Lc '%d:%i' -- "$out_dir")"; then
+    echo "-o 的目錄不存在或無法讀取: ${out_dir}" >&2; exit 2
+  fi
 fi
 
 # -s：轉絕對路徑(-C 會換工作根) + 啟動 codex 前先驗 JSON 可解析(fail-fast)
@@ -142,8 +147,10 @@ fi
 root_note=" ; cwd: ${cwd_abs:-$dir} ; instructions root: ${instr_root} ; project_root_markers override: ${root_override}"
 
 logdir="$HOME/.claude/super-mode-logs"
-if ! mkdir -p "$logdir" 2>/dev/null; then
-  echo "EXEC_TRANSCRIPT_UNAVAILABLE: 無法建立逐字稿目錄 ${logdir}。**尚未呼叫 codex**。" >&2
+# 舊版可能留下 0755 目錄。只收緊專用目錄，不跟隨連結改別處權限，也不改 Codex 的 umask。
+if ! ( umask 077 && mkdir -p -m 700 -- "$logdir" &&
+       [[ ! -L "$logdir" && -O "$logdir" ]] && chmod go-rwx -- "$logdir" ) 2>/dev/null; then
+  echo "EXEC_TRANSCRIPT_UNAVAILABLE: 無法建立逐字稿目錄或限制其存取權限 ${logdir}。**尚未呼叫 codex**。" >&2
   exit 46
 fi
 # 精簡的 Linux 環境不一定有 uuidgen。取 3 個隨機位元組，保持 cleanup 認得的 6 位十六進位後綴。
@@ -153,13 +160,24 @@ if ! rand6="$(od -An -tx1 -N3 /dev/urandom | tr -d ' \n')" || ! [[ $rand6 =~ ^[0
 fi
 stamp="$(date +%Y%m%d_%H%M%S)_${rand6}"
 log="$logdir/codex_exec_${stamp}.txt"
-# 在呼叫 codex 之前先建 log：此刻中止安全，還沒有退出碼要保。
-if ! : > "$log" 2>/dev/null; then
-  echo "EXEC_TRANSCRIPT_UNAVAILABLE: 無法建立逐字稿 ${log}。**尚未呼叫 codex**。" >&2
+last_run="$logdir/codex_exec_${stamp}_last.txt"
+# 先建立私有空檔，再交給 tee 與 Codex。遇到名稱碰撞就停止，避免截斷既有檔案。
+if ! ( umask 077 && set -C &&
+       [[ ! -e "$log" && ! -L "$log" && ! -e "$last_run" && ! -L "$last_run" ]] &&
+       : > "$log" && : > "$last_run" && chmod 600 -- "$log" "$last_run" ) 2>/dev/null ||
+   ! exec {log_fd}< "$log" || [[ ! "$log" -ef "/proc/self/fd/$log_fd" ]]; then
+  echo "EXEC_TRANSCRIPT_UNAVAILABLE: 無法建立逐字稿 ${log} 或最終回覆檔 ${last_run}。**尚未呼叫 codex**。" >&2
   exit 46
 fi
 # 逐字稿寫入錯誤只記**第一個**，且**絕不中止**——中止就抓不到 codex 的退出碼。
 transcript_error=""
+# 用開啟的檔案固定這次的 inode，避免重開路徑時誤寫替代檔，或在刪除後重建空殼。
+log_ref="/proc/self/fd/$log_fd"
+transcript_current() {
+  [[ ! -L "$logdir" && ! -L "$log" && "$log" -ef "$log_ref" ]] && return 0
+  [ -n "$transcript_error" ] || transcript_error="逐字稿已移動、遺失或被替換"
+  return 1
+}
 transcript_note() {
   if [ -n "$transcript_error" ]; then
     printf ' 逐字稿不完整（%s）。' "$transcript_error"
@@ -184,10 +202,9 @@ codex_error_note() {  # codex_error_note <stderr 全文>
 }
 # 本次專屬的最終回覆檔：codex 一律寫這裡（檔名帶本次 stamp，不可能是舊檔），確認有內容後才交付到 -o。
 # ⚠️ 不讓 codex 直接寫 -o（2026-11-18）：-o 指到既有檔而 codex 這次沒寫時，舊內容會被當成本次結果。
-last_run="$logdir/codex_exec_${stamp}_last.txt"
 out="${outfile:-$last_run}"
 has_text() {  # has_text <file>：檔案存在且含非空白字元
-  [ -f "$1" ] && grep -q '[^[:space:]]' "$1" 2>/dev/null
+  [[ -f "$1" && ! -L "$1" ]] && grep -q '[^[:space:]]' "$1" 2>/dev/null
 }
 # ⚠️ mktemp 失敗屬「逐字稿/輸入不可用」，走 46；原本在 set -e 之下是靜默 rc 1。
 mk_or_46() {  # mk_or_46 <label> <template>
@@ -224,6 +241,10 @@ report_ok=0   # 最近一次寫報告成功了沒；不能看訊息是不是空�
 write_report() {  # write_report <start|end> <內容>
   report_ok=0
   [ -n "$report_file" ] || return 0
+  if [[ "$(stat -Lc '%d:%i' -- "$out_dir" 2>/dev/null)" != "$out_dir_id" ]]; then
+    say_err "EXEC_REPORT_UNAVAILABLE: -o 的目錄已變更，略過 $report_file"
+    return 0
+  fi
   if _err="$(report_node "$QUOTE_ALARM" report "$1" "$report_file" "$stamp" <<< "$2")"; then report_ok=1; return 0; fi
   say_err "EXEC_REPORT_UNAVAILABLE: 寫不了 ${report_file} -- ${_err:-逾時或中途被中止}。那裡若有檔案，不代表本次結果；本次摘要在 stdout／stderr。"
 }
@@ -236,9 +257,9 @@ options: quiet=${quiet} ; schema=${schema} ; out=${outfile} ; single agent=${sin
 worker rules: ${rules_state}"
 # 走 stderr：stdout 留給摘要。主線沒等到完成通知時，靠這一行的時間戳查 codex 還在不在（orchestration「失敗 runbook」）。
 say_err "codex-exec: 開始派工 -- transcript: ${log}"
-( printf '===== DISPATCH =====\n%s\n' "$dispatch_text" >> "$log" ) 2>/dev/null || true
+( printf '===== DISPATCH =====\n%s\n' "$dispatch_text" >> "$log_ref" ) 2>/dev/null || true
 write_report start "狀態：尚未收尾（可能仍在執行，也可能已中斷）
-查 codex 還在不在（單獨跑這一條）：pgrep -af codex_exec_${stamp}_last.txt
+查 codex 還在不在（單獨跑這一條）：pgrep -af '[c]odex_exec_${stamp}_last[.]txt'
 ${dispatch_text}" || true
 # ⚠️ 基準放逐字稿目錄，不放 TMPDIR：預設沙箱寫得到 TMPDIR，worker 改掉基準，就能叫收工後的比對去對它指定的 repo 跑 git（沙箱外）。
 #    正常收尾就刪；中途被殺留下的由 super-mode.sh off／cleanup 依 14 天清掉（TRANSCRIPT_RE 要認得這兩個檔名）。
@@ -246,11 +267,11 @@ base_state="$logdir/codex_exec_${stamp}.base"
 base_err=""
 if [ -z "$cwd_abs" ]; then base_err="-d 不存在或進不去"
 elif ! command -v node >/dev/null 2>&1; then base_err="找不到 node"
-elif ! base_err="$(report_node "$BASE_ALARM" before "$cwd_abs" "$([ -n "${git_dir:-}" ] && echo yes || echo no)" "$base_state" "$log")"; then
+elif ! base_err="$(report_node "$BASE_ALARM" before "$cwd_abs" "$([ -n "${git_dir:-}" ] && echo yes || echo no)" "$base_state" "$log_ref")"; then
   base_err="${base_err:-逾時或中途被中止}"
 else base_err=""; fi
-if [ -n "$base_err" ]; then ( printf '===== BASELINE =====\n無基準：%s\n' "$base_err" >> "$log" ) 2>/dev/null || true; fi
-( echo "===== CODEX OUTPUT =====" >> "$log" ) 2>/dev/null || true
+if [ -n "$base_err" ]; then ( printf '===== BASELINE =====\n無基準：%s\n' "$base_err" >> "$log_ref" ) 2>/dev/null || true; fi
+( echo "===== CODEX OUTPUT =====" >> "$log_ref" ) 2>/dev/null || true
 
 # 簡報走 stdin(< file)；stderr 導獨立檔再併 log，絕不 2>&1。
 # 注意 bash 3.2：set -u 下空陣列要用 ${arr[@]+"${arr[@]}"} 展開。
@@ -265,7 +286,7 @@ if [ "$quiet" = "1" ]; then
     -c approvals_reviewer=user -c memories.use_memories=false -c memories.generate_memories=false \
     ${solo_args[@]+"${solo_args[@]}"} ${root_args[@]+"${root_args[@]}"} -C "$dir" \
     ${schema_args[@]+"${schema_args[@]}"} --output-last-message "$last_run" \
-    < "$brief_tmp" 2> "$err_tmp" | tee -a "$log" > /dev/null
+    < "$brief_tmp" {log_fd}<&- 2> "$err_tmp" | tee -a "$log_ref" > /dev/null
   # ⚠️ quiet 分支原本是 `>> "$log"` 直送：log 開檔/寫入失敗時，失敗會**冒充成 codex 的
   #    退出碼**（甚至 codex 根本沒被啟動），而且不保證 drain —— 與非 quiet 分支不等價。
   #    改成同一條 pipeline + PIPESTATUS，兩個分支的 transport 語義才一致。
@@ -279,7 +300,7 @@ else
     -c approvals_reviewer=user -c memories.use_memories=false -c memories.generate_memories=false \
     ${solo_args[@]+"${solo_args[@]}"} ${root_args[@]+"${root_args[@]}"} -C "$dir" \
     ${schema_args[@]+"${schema_args[@]}"} --output-last-message "$last_run" \
-    < "$brief_tmp" 2> "$err_tmp" | tee -a "$log"
+    < "$brief_tmp" {log_fd}<&- 2> "$err_tmp" | tee -a "$log_ref"
   # ⚠️ 同一語句整包複製 PIPESTATUS —— 賦值本身會重設它（見 codex-consult.sh 同段註解）。
   pipe_rc=("${PIPESTATUS[@]}")
   code=${pipe_rc[0]}
@@ -288,7 +309,7 @@ else
 fi
 set -e
 stderr_text=""
-if [ -f "$err_tmp" ]; then
+if [[ -f "$err_tmp" && ! -L "$err_tmp" ]]; then
   # ⚠️ cat 失敗不得靜默吞掉（2026-08-28）：讀不到 stderr ⇒ (a) 配額分類器看不到訊息、
   #    會回原始 rc 而不是 42；(b) code=0 時仍會鑄證，違反「逐字稿壞掉不得鑄證」。
   #    Windows 版一直有 catch（→ transcriptErrors → 不鑄證），POSIX 這側原本沒有＝三平台不等價。
@@ -297,11 +318,13 @@ if [ -f "$err_tmp" ]; then
     stderr_text=""
     [ -n "$transcript_error" ] || transcript_error="讀取 stderr 暫存檔失敗"
   fi
+else
+  [ -n "$transcript_error" ] || transcript_error="stderr 暫存檔遺失或不是一般檔案"
 fi
 # 原本這一行在 set -e 之下失敗就中止，而它在擷取 code 之後、裁決之前 → rc 塌成 1。
 # ⚠️ 必須用子 shell：`{ ...; } >> file` 在**重導向失敗**時複合命令的退出碼仍是 0，
 #    守衛會變成永遠不觸發的空殼（bash 5.3 實測）。`( ... )` 才會回非零。
-if ! ( { echo "===== STDERR ====="; printf '%s\n' "$stderr_text"; } >> "$log" ) 2>/dev/null; then
+if transcript_current && ! ( { echo "===== STDERR ====="; printf '%s\n' "$stderr_text"; } >> "$log_ref" ) 2>/dev/null; then
   [ -n "$transcript_error" ] || transcript_error="逐字稿 stderr 區段寫入失敗"
 fi
 # ⚠️ 收尾一律 `|| true`：從擷取退出碼到裁決之間**不得有任何可以中止的裸指令**，
@@ -310,11 +333,13 @@ fi
 #    （2026-08-19 Codex 第七輪抓到。）
 rm -f "$brief_tmp" "$err_tmp" || true
 
-# 收工後與基準比對。已經拿到 code、也寫完 STDERR 段；這裡的任何失敗都只影響摘要文字，不碰退出碼與 transcript_error。
+# 收工後與基準比對。逐字稿路徑已變時不再附加摘要，比對本身的失敗只影響摘要文字。
 # 要排在交付 -o 之前，免得 -o 被列成變動。只對 -o 成立：-d 若包含 super-mode-logs 或暫存目錄，本腳本的逐字稿與暫存檔仍會列出。
 changes="檔案變動：無基準（${base_err}），請自行核對。"
-if [ -z "$base_err" ]; then
-  if changes="$(report_node "$AFTER_ALARM" after "$base_state" "$log")"; then
+if ! transcript_current; then
+  changes="檔案變動：逐字稿已移動、遺失或被替換，請自行核對。"
+elif [ -z "$base_err" ]; then
+  if changes="$(report_node "$AFTER_ALARM" after "$base_state" "$log_ref")"; then
     changes="${changes}"$'\n'"（只看派工前後的差異，分不出是誰改的：同步軟體、別的程序同時在改也會列進來。）"
   else changes="檔案變動：收工後比對失敗（${changes:-逾時或中途被中止}），請自行核對。"; fi
 fi
@@ -324,14 +349,22 @@ rm -f "$base_state" "${base_state}.head" || true
 # ⚠️ 這一段在擷取 code 之後、裁決之前：一律用 `if` 包，不得有可以中止的裸指令（理由見上方 rm 的註解）。
 last_ok=0
 if has_text "$last_run"; then last_ok=1; fi
-deliver_err=""
-if [ "$last_ok" -eq 1 ] && [ -n "$outfile" ] && [ "$code" -eq 0 ] && [ -z "$transcript_error" ]; then
-  if deliver_err="$(cp -f -- "$last_run" "$outfile" 2>&1)"; then
-    deliver_err=""
-  elif [ -z "$deliver_err" ]; then
-    deliver_err="cp 失敗（無訊息）"
-  fi
-fi
+# 先進入交付目錄並核對派工前的身分。以專屬檔柄寫完再 rename，
+# 不跟隨目標連結，也不會把半份回覆留在 -o。即使 node 不可用仍能交付。
+deliver_output() {
+  PERL_BADLANG=0 perl -Mstrict -MFile::Temp -MFile::Copy=copy -e '
+    my ($dir, $id, $name) = @ARGV;
+    chdir $dir or die "chdir: $!\n";
+    my @dir = stat(".");
+    die "output directory changed\n" unless @dir && "$dir[0]:$dir[1]" eq $id;
+    my $tmp = File::Temp->new(DIR => ".", TEMPLATE => ".codex-out-XXXXXXXX");
+    copy(\*STDIN, $tmp) or die "copy: $!\n";
+    close $tmp or die "close: $!\n";
+    die "output must be a regular file\n" if -l $name || (-e $name && !-f $name);
+    rename $tmp->filename, $name or die "rename: $!\n";
+    $tmp->unlink_on_destroy(0);
+  ' -- "$out_dir" "$out_dir_id" "${outfile##*/}" < "$last_run"
+}
 # 錯誤訊息裡的「本次最終回覆在哪」：只指向確實是本次產物的檔，免得主線去讀不存在的檔或 -o 的舊檔。
 last_note="$last_run"
 if [ "$last_ok" -ne 1 ]; then last_note="（本次沒有產生）"; fi
@@ -360,15 +393,23 @@ if [ "$code" -ne 0 ]; then
   fail_out "$code" "codex-exec: codex exited [$code]. transcript: $log$(transcript_note) ; last message: ${last_note}${stale_note}$(codex_error_note "$stderr_text")"
 fi
 # codex 成功但逐字稿寫壞 → 不得回報成功：派工的逐字稿是後續驗收的唯一依據。
-if [ -n "$transcript_error" ]; then
+if [ -n "$transcript_error" ] || ! transcript_current; then
   fail_out 46 "EXEC_TRANSCRIPT_FAILED: codex 成功 (exit 0)，但逐字稿寫入失敗 -- $transcript_error transcript(可能不完整): $log ; last message: ${last_note}${stale_note}"
 fi
 # codex 成功但沒有本次的最終回覆 → 不得回報成功：它是主線收工審查的第一份輸入（SKILL 核心規則第 6 條），缺件等於少了驗收材料。
 if [ "$last_ok" -ne 1 ]; then
   fail_out 46 "EXEC_LAST_MESSAGE_MISSING: codex 成功 (exit 0)，但沒有產生本次的最終回覆（${last_run} 不存在或只有空白）。worker 可能已經改檔：先核對檔案變動與逐字稿，不要直接重派。${stale_note} transcript: ${log}"
 fi
-if [ -n "$deliver_err" ]; then
-  fail_out 46 "EXEC_OUTFILE_FAILED: codex 成功 (exit 0)，本次最終回覆在 ${last_run}，但寫不進 -o 目標 ${outfile} -- ${deliver_err} 。${outfile} 若有內容，是先前留下的。transcript: ${log}"
+# schema 約束由 CLI 執行。先確認回覆可以解析，避免用文字或截斷的 JSON 取代舊檔。
+if [[ -n "$schema" ]] && ! node -e '
+  const data = require("fs").readFileSync(process.argv[1]);
+  // 保留 BOM 給 JSON.parse 判定，和 consult-answer.js --check-json 一致。
+  JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data));
+' "$last_run" 2>/dev/null; then
+  fail_out 46 "EXEC_LAST_MESSAGE_INVALID_JSON: 無法將本次 -s 回覆解析為 JSON，請核對 ${last_run}。${stale_note} transcript: ${log}"
+fi
+if [[ -n "$outfile" ]] && ! deliver_err="$(deliver_output 2>&1)"; then
+  fail_out 46 "EXEC_OUTFILE_FAILED: codex 成功 (exit 0)，本次最終回覆在 ${last_run}，但寫不進 -o 目標 ${outfile} -- ${deliver_err:-交付失敗} 。請核對原路徑。transcript: ${log}"
 fi
 
 # 成功。分段講：程序跑完了、worker 自己怎麼說、檔案實際變了什麼、還沒驗什麼。不判讀 worker 的話。

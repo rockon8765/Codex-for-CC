@@ -43,10 +43,12 @@ skill=skills/超級模式
 tests="$skill/tests"
 for f in test.sh "$skill"/scripts/*.sh "$tests"/*.sh "$tests"/codex-check-stubs/*; do isolated bash -n "$f"; done
 for f in hooks/*.js "$skill"/lib/*.js "$tests"/*.js; do isolated node --check "$f"; done
-# 這三份共用檔沿用上游版本。獨立複製 Linux 目錄時不需要其他平台。
+# 各平台獨立維護，與 macOS 的差異僅供移植時參考。
 if [[ -f ../macos/skills/超級模式/SKILL.md ]]; then
   for f in lib/gate-registration.js lib/consult-answer.js tests/matcher-contract.test.js; do
-    cmp "$skill/$f" "../macos/$skill/$f"
+    if ! cmp -s "$skill/$f" "../macos/$skill/$f"; then
+      printf '提醒：%s 與 macOS 版有差異或無法比對，繼續測試 Linux 版。\n' "$f" >&2
+    fi
   done
 fi
 
@@ -73,11 +75,21 @@ run matcher-contract.test.js     '^RESULT_CODE=OK$'                        node 
 run canonical-alias.test.js      "^CANONICAL-ALIAS $all"                   node
 run run-e2e.sh                   '^---- [1-9][0-9]* passed, 0 failed ----$' bash
 run linux-workflow.tests.sh      '^linux-workflow\.tests: OK$'            bash
+# 以含冒號的 TMPDIR 單獨執行流程測試，應在呼叫 PATH 上的備用 codex 前拒絕。
+mkdir "$work/unsafe:tmp"
+rc=0
+isolated env TMPDIR="$work/unsafe:tmp" bash "$tests/linux-workflow.tests.sh" > "$work/unsafe.log" 2>&1 || rc=$?
+if [[ "$rc" != 2 || -s "$work/hits" ]] || ! grep -q TMPDIR "$work/unsafe.log"; then
+  cat "$work/unsafe.log" >&2
+  echo 'FAIL  linux-workflow.tests.sh 未隔離含冒號的 TMPDIR' >&2
+  exit 1
+fi
 run super-mode-args.tests.sh     "^super-mode-args\.tests: $pass$"         bash
 run off-cleanup.tests.sh         "^off-cleanup\.tests: $pass skip=0 "      bash
 run project-root-marker.tests.sh "^project-root-marker\.tests: $pass$"     bash
 run consult-credential.tests.sh  "^CONSULT-CREDENTIAL $all"                bash
 run consult-schema.tests.sh      "^CONSULT-SCHEMA $all"                    bash
+run transcript-integrity.tests.sh '^transcript-integrity\.tests: OK$'     bash
 run exit-code-contract.smoke.sh  "^exit-code-contract\.smoke: $pass "      bash
 run fault-injection.smoke.sh     "^fault-injection\.smoke: $pass "         bash
 run exec-last-message.tests.sh   "^exec-last-message\.tests: $pass$"       bash

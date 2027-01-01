@@ -184,9 +184,10 @@ fi
 root_note=" ; cwd: ${cwd_abs:-$dir} ; instructions root: ${instr_root} ; project_root_markers override: ${root_override}"
 
 logdir="$HOME/.claude/super-mode-logs"
-# 逐字稿目錄建不出來 → 明講並用專屬 46 收場。原本在 set -e 之下是**靜默** rc 1。
-if ! mkdir -p "$logdir" 2>/dev/null; then
-  echo "CONSULT_TRANSCRIPT_UNAVAILABLE: 無法建立逐字稿目錄 ${logdir}。**尚未呼叫 codex**，未鑄造憑證。" >&2
+# 舊版可能留下 0755 目錄。只收緊專用目錄，不跟隨連結改別處權限，也不改 Codex 的 umask。
+if ! ( umask 077 && mkdir -p -m 700 -- "$logdir" &&
+       [[ ! -L "$logdir" && -O "$logdir" ]] && chmod go-rwx -- "$logdir" ) 2>/dev/null; then
+  echo "CONSULT_TRANSCRIPT_UNAVAILABLE: 無法建立逐字稿目錄或限制其存取權限 ${logdir}。**尚未呼叫 codex**，未鑄造憑證。" >&2
   exit 46
 fi
 # GNU od 直接讀三個隨機位元組，與 codex-exec 使用相同格式，不依賴 uuidgen。
@@ -196,13 +197,22 @@ if ! rand6="$(od -An -tx1 -N3 /dev/urandom 2>/dev/null | tr -d ' \n')" || ! [[ $
 fi
 stamp="$(date +%Y%m%d_%H%M%S)_${rand6}"
 log="$logdir/codex_consult_${stamp}.txt"
-# 在呼叫 codex **之前**就把 log 建出來：此刻中止是安全的（還沒有退出碼要保）。
-if ! : > "$log" 2>/dev/null; then
+# 先建立私有空檔再交給 tee。遇到名稱碰撞就停止，避免截斷既有檔案。
+if ! ( umask 077 && set -C && [[ ! -e "$log" && ! -L "$log" ]] &&
+       : > "$log" && chmod 600 -- "$log" ) 2>/dev/null ||
+   ! exec {log_fd}< "$log" || [[ ! "$log" -ef "/proc/self/fd/$log_fd" ]]; then
   echo "CONSULT_TRANSCRIPT_UNAVAILABLE: 無法建立逐字稿 ${log}。**尚未呼叫 codex**，未鑄造憑證。" >&2
   exit 46
 fi
 # 逐字稿寫入錯誤只記**第一個**，且**絕不中止**——中止就抓不到 codex 的退出碼。
 transcript_error=""
+# 用開啟的檔案固定這次的 inode，避免重開路徑時誤寫替代檔，或在刪除後重建空殼。
+log_ref="/proc/self/fd/$log_fd"
+transcript_current() {
+  [[ ! -L "$logdir" && ! -L "$log" && "$log" -ef "$log_ref" ]] && return 0
+  [ -n "$transcript_error" ] || transcript_error="逐字稿已移動、遺失或被替換"
+  return 1
+}
 transcript_note() {
   if [ -n "$transcript_error" ]; then
     printf ' 逐字稿不完整（%s）。' "$transcript_error"
@@ -264,7 +274,7 @@ codex exec --sandbox read-only --ephemeral --skip-git-repo-check \
   -c approvals_reviewer=user -c memories.use_memories=false -c memories.generate_memories=false \
   ${root_args[@]+"${root_args[@]}"} -C "$dir" \
   ${schema_args[@]+"${schema_args[@]}"} \
-  < "$brief_tmp" 2> "$err_tmp" | tee -a "$log" | tee "$ans_tmp"
+  < "$brief_tmp" {log_fd}<&- 2> "$err_tmp" | tee -a "$log_ref" | tee "$ans_tmp"
 # ⚠️ PIPESTATUS 必須在**同一個語句**整包複製：任何 simple command（包含
 #    `code=${PIPESTATUS[0]}` 這種賦值）都會把它重設成單元素陣列，
 #    下一行再讀 ${PIPESTATUS[1]} 在 set -u 之下就是 unbound variable → rc 1。
@@ -283,7 +293,7 @@ fi
 # ⚠️ 先把 raw stderr 讀進變數，**之後**才准刪 temp。裁決只吃這份副本，不回頭讀 $log
 #    ——把「分類正確性」綁在磁碟寫入成功上，正是最需要正確分類時最會失手的設計。
 stderr_text=""
-if [ -f "$err_tmp" ]; then
+if [[ -f "$err_tmp" && ! -L "$err_tmp" ]]; then
   # ⚠️ cat 失敗不得靜默吞掉（2026-08-28）：讀不到 stderr ⇒ (a) 配額分類器看不到訊息、
   #    會回原始 rc 而不是 42；(b) code=0 時仍會鑄證，違反「逐字稿壞掉不得鑄證」。
   #    Windows 版一直有 catch（→ transcriptErrors → 不鑄證），POSIX 這側原本沒有＝三平台不等價。
@@ -292,30 +302,34 @@ if [ -f "$err_tmp" ]; then
     stderr_text=""
     [ -n "$transcript_error" ] || transcript_error="讀取 stderr 暫存檔失敗"
   fi
+else
+  [ -n "$transcript_error" ] || transcript_error="stderr 暫存檔遺失或不是一般檔案"
 fi
 # 逐字稿的 stderr 區段：best-effort。原本這一行在 set -e 之下失敗就中止，
 # 而它就在擷取 code 之後、裁決之前 → rc 塌成 1、哨兵消失（與 Windows 同型）。
 # ⚠️ 必須用子 shell：`{ ...; } >> file` 在**重導向失敗**時複合命令的退出碼仍是 0，
 #    守衛會變成永遠不觸發的空殼（bash 5.3 實測）。`( ... )` 才會回非零。
-if ! ( { echo "===== STDERR ====="; printf '%s\n' "$stderr_text"; } >> "$log" ) 2>/dev/null; then
+if transcript_current && ! ( { echo "===== STDERR ====="; printf '%s\n' "$stderr_text"; } >> "$log_ref" ) 2>/dev/null; then
   [ -n "$transcript_error" ] || transcript_error="逐字稿 stderr 區段寫入失敗"
 fi
 rm -f "$brief_tmp" "$err_tmp" || true
 
 if [ "$code" -eq 0 ]; then
+  if [ -z "$transcript_error" ]; then
+    v_nocred=""; [ "$nocred" -eq 1 ] && v_nocred="--no-credential"
+    v_schema=""; [ -n "$schema" ] && v_schema="--schema"
+    run_validator "$ans_tmp" "$v_nocred" "$v_schema"
+  fi
+  rm -f "$ans_tmp" || true
   # codex 成功但逐字稿寫壞 → 不得鑄證。憑證是「這次諮詢真的發生過」的收據，
   # 逐字稿是它唯一的稽核痕跡；沒有痕跡就不該發收據。
-  if [ -n "$transcript_error" ]; then
+  if [ -n "$transcript_error" ] || ! transcript_current; then
     echo "CONSULT_TRANSCRIPT_FAILED: codex 成功 (exit 0)，但逐字稿寫入失敗 -- $transcript_error 未鑄造憑證，**既有憑證（若有）未被移除**。transcript(可能不完整): $log" >&2
     exit 46
   fi
   # ⚠️ 2026-08-18：codex exit 0 **不再等於**可以鑄證。舊行為讓 codex 回空字串或幾個字
   #    也照樣解鎖 gate 20 分鐘，而那種情況通常正代表諮詢其實沒送到。
   #    判準本體在 Linux、Windows、macOS 共用的 lib/consult-answer.js，這裡只負責叫它並看結果。
-  v_nocred=""; [ "$nocred" -eq 1 ] && v_nocred="--no-credential"
-  v_schema=""; [ -n "$schema" ] && v_schema="--schema"
-  run_validator "$ans_tmp" "$v_nocred" "$v_schema"
-  rm -f "$ans_tmp" || true
   if [ "$VCODE" -eq 43 ]; then
     echo "$VERR transcript: $log" >&2
     echo "（未鑄造新憑證；**既有憑證（若有）未被移除**，其原本的有效期不受本次影響。）" >&2
@@ -361,15 +375,17 @@ const payload = JSON.stringify({
   brief_sha256: sha,
   session: process.env.CONSULT_SESSION || "unknown",
 });
+let created = false;
 try {
   if (!target) throw new Error("CONSULT_TOKEN_PATH 是空的");
   if (!/^[0-9a-f]{64}$/.test(sha)) throw new Error("CONSULT_BRIEF_SHA256 不是 sha256");
-  const fd = fs.openSync(tmp, "w");
+  const fd = fs.openSync(tmp, "wx", 0o600);
+  created = true;
   try { fs.writeFileSync(fd, payload, "utf8"); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
   if (fs.readFileSync(tmp, "utf8") !== payload) throw new Error("暫存檔讀回內容與寫入不符");
   fs.renameSync(tmp, target);   // 同目錄單一 rename；內容在成為目標檔之前就已寫完並驗過
 } catch (e) {
-  try { fs.unlinkSync(tmp); } catch (e2) { /* 暫存檔本來就不在 */ }
+  if (created) try { fs.unlinkSync(tmp); } catch (e2) { /* 暫存檔本來就不在 */ }
   process.stderr.write(String((e && e.message) || e) + "\n");
   process.exit(1);
 }

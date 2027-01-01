@@ -7,14 +7,19 @@
 #           CODEX_STUB_LIST_HANG（plugin list 卡住幾秒，配 CODEX_CHECK_LIST_TIMEOUT_SEC 縮短時限）, CODEX_STUB_REMOTE_FAIL（遠端外掛清單抓不到）,
 #           CODEX_STUB_EXEC_STDERR（smoke stderr 佈線順序斷言用）、CODEX_STUB_EXEC_EXIT（smoke 以指定碼非零退出，S 系列用）
 set -u
-here="$(cd "$(dirname "$0")" && pwd)"
+unset CDPATH
+here="$(cd -- "$(dirname -- "$0")" && pwd)" || exit 2
 script="$here/../scripts/codex-check.sh"
 stubs="$here/codex-check-stubs"
 fails=0; total=0
 
-# stub 遺失或沒有執行權限時，不能從 PATH 找到真的 codex／npm。
+# stub 路徑含冒號、檔案遺失或沒有執行權限時，不能從 PATH 找到真的 codex／npm。
 for stub in codex npm; do
-  [ -f "$stubs/$stub" ] && [ -x "$stubs/$stub" ] || { echo "測試替身無法執行: $stubs/$stub" >&2; exit 2; }
+  if [[ "$stubs" == *:* || ! -f "$stubs/$stub" || ! -x "$stubs/$stub" ||
+        "$(PATH="$stubs:$PATH" command -v "$stub")" != "$stubs/$stub" ]]; then
+    echo "測試替身無法執行: $stubs/$stub" >&2
+    exit 2
+  fi
 done
 root="$(mktemp -d)" || exit 2
 trap 'rm -rf -- "$root"' EXIT
@@ -117,14 +122,14 @@ t_h4_empty_cache_miss() {   # <24h 空快取檔 → miss（照跑全檢且成功
   printf '%s' "$out" | grep -q 'read-only smoke test'; assert h4_empty_cache "空檔當 miss、跑了全檢" $?
   assert h4_empty_cache "全檢成功 exit 0" "$rc"
 }
-t_h4_oldformat_cache_miss() {  # 舊格式（無 format=2）→ miss
-  setup; echo "installed=0.1.0 latest=0.1.0 verdict=UP-TO-DATE smoke=OK at x" > "$fake_home/.claude/.codex-check-last"
+t_h4_oldformat_cache_miss() {  # 舊格式無 CODEX_HOME 資訊，不能沿用
+  setup; echo "format=2 installed=0.144.1 latest=0.144.1 verdict=UP-TO-DATE smoke=OK at 2026-07-13T00:00:00+0800" > "$fake_home/.claude/.codex-check-last"
   invoke_check noforce
   printf '%s' "$out" | grep -q 'read-only smoke test'; assert h4_oldformat_cache "舊格式當 miss" $?
   assert h4_oldformat_cache "全檢成功 exit 0" "$rc"
 }
 t_h4_truncated_line_miss() {   # 截斷行（只剩前綴）→ miss（全行格式驗證）
-  setup; printf 'format=2 installed=' > "$fake_home/.claude/.codex-check-last"
+  setup; printf 'format=3 home=' > "$fake_home/.claude/.codex-check-last"
   invoke_check noforce
   printf '%s' "$out" | grep -q 'read-only smoke test'; assert h4_truncated "截斷行當 miss" $?
 }
@@ -168,13 +173,15 @@ t_h2_no_flag_when_unsupported() {  # help 無旗標 → 絕不傳 -o（argv trac
   if grep -q 'output-last-message' "$tracef"; then assert h2_no_flag "未傳 -o（trace 無旗標）" 1; else assert h2_no_flag "未傳 -o（trace 無旗標）" 0; fi
 }
 
-t_h4_missing_latest_field() {   # 缺 latest= 的 format=2 行（verdict 合法、僅隔離 latest）→ miss
-  setup; printf 'format=2 installed=0.144.1 verdict=UP-TO-DATE smoke=OK at 2026-07-13T00:00:00+0800\n' > "$fake_home/.claude/.codex-check-last"
+t_h4_missing_latest_field() {   # 只刪除 latest，保留正確的 home
+  setup; run_check
+  sed -i 's/ latest=[^ ]*//' "$fake_home/.claude/.codex-check-last" || exit 2
   invoke_check noforce
   printf '%s' "$out" | grep -q 'read-only smoke test'; assert h4_missing_latest "缺 latest 欄位當 miss" $?
 }
 t_h4_missing_verdict_field() {
-  setup; printf 'format=2 installed=0.144.1 latest=0.144.1 smoke=OK at 2026-07-13T00:00:00+0800\n' > "$fake_home/.claude/.codex-check-last"
+  setup; run_check
+  sed -i 's/ verdict=[^ ]*//' "$fake_home/.claude/.codex-check-last" || exit 2
   invoke_check noforce
   printf '%s' "$out" | grep -q 'read-only smoke test'; assert h4_missing_verdict "缺 verdict 欄位當 miss" $?
 }
@@ -251,6 +258,78 @@ t_b_update_baseline() {    # --update-baseline 更新後不再報漂移
   run_check CODEX_STUB_PLUGINS=alpha,beta
   printf '%s' "$out" | grep -q '無漂移'; assert b_update "更新後無漂移" $?
 }
+t_b_baseline_write_failure() {
+  local attempt
+  setup
+  mkdir "$bl" || exit 2
+  # 同名目錄不應吞掉暫存檔。第二次走快取命中分支。
+  for attempt in update update-cached; do
+    invoke_check "$attempt"
+    [[ "$rc" == 1 ]]; assert b_write "[$attempt] 目標為目錄時 exit 1" $?
+    has_line 'UPDATE_BASELINE=NOT_APPLIED'; assert b_write "[$attempt] 哨兵 NOT_APPLIED" $?
+    ! has_line 'UPDATE_BASELINE=OK'; assert b_write "[$attempt] 不誤報成功" $?
+    [[ -d "$bl" && -z "$(find "$fake_home/.claude" -name '.codex-check-baseline.tmp.*' -print -quit)" ]]
+    assert b_write "[$attempt] 保留目錄且沒有遺留暫存檔" $?
+  done
+  ! has_line '=== read-only smoke test ==='; assert b_write "第二次確實命中快取" $?
+
+  # 快取命中後才建立 baseline 暫存檔，目錄不可寫時要保留原檔並明確回報失敗。
+  setup; invoke_check update CODEX_STUB_PLUGINS=alpha
+  cp "$bl" "$bl.keep" || exit 2
+  chmod 500 "$fake_home/.claude" || exit 2
+  invoke_check update-cached CODEX_STUB_PLUGINS=beta
+  chmod 700 "$fake_home/.claude" || exit 2
+  [[ "$rc" == 1 ]]; assert b_write "無法建立暫存檔時 exit 1" $?
+  has_line 'UPDATE_BASELINE=NOT_APPLIED'; assert b_write "建檔失敗哨兵 NOT_APPLIED" $?
+  cmp -s "$bl" "$bl.keep"; assert b_write "建檔失敗保留先前的 baseline" $?
+
+  # 強制重新檢查時先寫 smoke 快取，快取建檔或替換失敗也要回報 baseline 未套用。
+  chmod 500 "$fake_home/.claude" || exit 2
+  invoke_check update CODEX_STUB_PLUGINS=beta
+  chmod 700 "$fake_home/.claude" || exit 2
+  [[ "$rc" == 1 ]] && has_line 'UPDATE_BASELINE=NOT_APPLIED'; assert b_write "強制重查無法建快取時 exit 1 並印 NOT_APPLIED" $?
+  cmp -s "$bl" "$bl.keep"; assert b_write "快取建檔失敗保留先前的 baseline" $?
+  setup; mkdir "$fake_home/.claude/.codex-check-last" || exit 2
+  invoke_check update
+  [[ "$rc" == 1 && ! -e "$bl" ]] && has_line 'UPDATE_BASELINE=NOT_APPLIED'; assert b_write "同名目錄不接受快取或 baseline" $?
+  [[ -z "$(find "$fake_home/.claude" -name '.codex-check-last.tmp.*' -print -quit)" ]]
+  assert b_write "快取替換失敗不留下暫存檔" $?
+}
+t_smoke_private_dir() {
+  local sup parent record dir
+  for sup in 0 1; do
+    setup; parent="$fake_home/shared tmp"; record="$fake_home/observed"
+    mkdir "$parent" || exit 2
+    echo '測試用的外部指示' > "$parent/AGENTS.md"
+    run_check TMPDIR="$parent" CODEX_STUB_SUPPORTS_LASTMSG="$sup" CODEX_STUB_SMOKE_DIR="$record"
+    dir="$(cat "$record" 2>/dev/null)"
+    [[ "$rc" == 0 && "$dir" == "$parent"/codex-check.* && ! -e "$dir" ]]
+    assert smoke_private "[lastmsg=$sup] 獨立工作目錄、專案根與清理" $?
+  done
+  : > "$record"
+  run_check TMPDIR="$parent" CODEX_STUB_EXEC_EXIT=7 CODEX_STUB_SMOKE_DIR="$record"
+  dir="$(cat "$record" 2>/dev/null)"
+  [[ "$rc" == 7 && -n "$dir" && ! -e "$dir" ]]; assert smoke_private "失敗仍清理私有目錄" $?
+  run_check TMPDIR="$parent/missing" CODEX_STUB_TRACE="$fake_home/trace"
+  [[ "$rc" == 1 ]] && ! grep -q '^exec --sandbox ' "$fake_home/trace"
+  assert smoke_private "無法建立私有目錄時不在共用目錄執行" $?
+}
+t_smoke_cache_home() {
+  local alternate
+  setup; alternate="$fake_home/other profile"
+  mkdir "$alternate" || exit 2
+  invoke_check update CODEX_STUB_PLUGINS=alpha
+  cp "$bl" "$bl.keep" || exit 2
+  invoke_check update-cached CODEX_HOME="$alternate" CODEX_STUB_EXEC_EXIT=7 CODEX_STUB_PLUGINS=beta
+  [[ "$rc" == 7 ]] && has_line 'UPDATE_BASELINE=NOT_APPLIED'
+  assert smoke_home "切換 CODEX_HOME 後必須通過新 smoke 才能更新" $?
+  cmp -s "$bl" "$bl.keep"; assert smoke_home "新設定的 smoke 失敗時保留舊 baseline" $?
+  invoke_check force CODEX_HOME="$alternate"
+  invoke_check noforce CODEX_HOME="$alternate/." CODEX_STUB_EXEC_EXIT=7
+  [[ "$rc" == 0 ]] && has_line '跳過'; assert smoke_home "同一設定的等價路徑可命中快取" $?
+  invoke_check noforce CODEX_STUB_EXEC_EXIT=7
+  [[ "$rc" == 7 ]]; assert smoke_home "回到預設設定不採信其他設定的快取" $?
+}
 t_b_empty_ambiguous_unknown() {  # 盤點真空（rc=0 無輸出）但 baseline 非空 → UNKNOWN 歧義、不當 removed-all、不改 baseline
   setup; invoke_check update CODEX_STUB_PLUGINS=alpha
   run_check
@@ -305,6 +384,16 @@ t_b_unparseable_blocks_update() {  # rc=0 有輸出但解析 0 筆 → UNPARSEAB
   invoke_check update CODEX_STUB_PLUGINS_GARBAGE=1
   if [ "$rc" -eq 2 ]; then assert b_unparseable "解析失真拒更新 exit 2" 0; else assert b_unparseable "解析失真拒更新 exit 2（實際 ${rc}）" 1; fi
   grep -q '^plugins=alpha$' "$bl"; assert b_unparseable "baseline 未被失真盤點洗白" $?
+  setup; invoke_check update CODEX_STUB_FEATURES=memories:true
+  local states
+  for states in memories:enabled memories:enabled,apps:true; do
+    invoke_check update CODEX_STUB_FEATURES="$states"
+    [[ "$rc" == 2 ]] && has_line 'UPDATE_BASELINE=REFUSED'
+    assert b_unparseable "[$states] 功能狀態無法判讀，拒絕更新" $?
+    grep -qx 'features=memories' "$bl"; assert b_unparseable "[$states] 保留原功能清單" $?
+  done
+  invoke_check update CODEX_STUB_FEATURES=memories:false
+  [[ "$rc" == 0 ]] && grep -qx 'features=' "$bl"; assert b_unparseable "已確認全部停用，可寫入空清單" $?
 }
 t_b_corrupt_baseline() {   # baseline 檔格式壞 → 警示、不自動覆寫；--update-baseline 才能重建
   setup; echo 'this is junk not a baseline' > "$bl"
@@ -370,6 +459,14 @@ t_b_mcp_drift_and_fail() {  # mcp 段：正常解析、漂移偵測、查詢失�
   run_check CODEX_STUB_CAP_FAIL=mcp CODEX_STUB_MCP=srv1:enabled
   printf '%s' "$out" | grep -qF 'MCP servers: (查詢失敗)'; assert b_mcp "mcp 查詢失敗" $?
   assert b_mcp "exit 0（警示非閘門）" "$rc"
+  setup; invoke_check update CODEX_STUB_MCP=disabled-tools:disabled
+  run_check CODEX_STUB_MCP=disabled-tools:enabled
+  has_line 'mcp +: disabled-tools[enabled]'; assert b_mcp "名稱含 disabled 時仍能看見啟用狀態" $?
+  invoke_check update CODEX_STUB_MCP_TABLE='Name    Command    Args    Env    Cwd    Status    Auth
+first    test    --mode disabled    -    -    enabled    Unsupported
+Name    Url    Bearer Token Env Var    Status    Auth
+second    https://example.invalid/enabled    -    disabled    Bearer token'
+  grep -qxF 'mcp=first[enabled],second[disabled]' "$bl"; assert b_mcp "命令參數與 URL 不影響狀態欄" $?
 }
 t_b_mcp_all_unknown_unparseable() {  # mcp state 全 '?' ＝格式失真 → UNPARSEABLE、拒更新 exit 2
   setup; invoke_check update CODEX_STUB_MCP=srv1:enabled
@@ -383,6 +480,32 @@ t_b_marketplace_identity_drift() {  # 同名外掛換 marketplace（供應鏈識
   run_check CODEX_STUB_PLUGINS=alpha@m2
   printf '%s' "$out" | grep -qF 'plugins +: alpha@m2'; assert b_mkt_identity "新識別 +" $?
   printf '%s' "$out" | grep -qF 'plugins -: alpha@m1'; assert b_mkt_identity "舊識別 -" $?
+  cp "$bl" "$bl.keep" || exit 2
+  local mixed='alpha@m1    installed, unknown    1.0
+bar@m1    installed, disabled    1.0'
+  invoke_check update CODEX_STUB_PLUGIN_TABLE="$mixed"
+  [[ "$rc" == 2 ]] && has_line 'UPDATE_BASELINE=REFUSED'; assert b_mkt_identity "部分外掛狀態不明拒絕更新" $?
+  cmp -s "$bl" "$bl.keep"; assert b_mkt_identity "部分外掛狀態不明保留原基準" $?
+  run_check CODEX_STUB_PLUGIN_TABLE="$mixed"
+  has_line 'UNPARSEABLE' && ! has_line 'plugins -: alpha@m1'; assert b_mkt_identity "部分外掛狀態不明不報移除" $?
+  invoke_check update CODEX_STUB_PLUGIN_TABLE='marketplace-tools    unknown    1.0
+bar@m1    installed, disabled    1.0'
+  [[ "$rc" == 2 ]] && has_line 'UPDATE_BASELINE=REFUSED'; assert b_mkt_identity "名稱含 marketplace 也要驗狀態" $?
+  cmp -s "$bl" "$bl.keep"; assert b_mkt_identity "名稱含 marketplace 的未知狀態不覆寫基準" $?
+  local disabled='alpha@m1    installed, disabled    1.0.0'
+  run_check CODEX_STUB_PLUGIN_TABLE="$disabled"
+  has_line 'plugins -: alpha@m1'; assert b_mkt_identity "停用最後一個外掛仍報告漂移" $?
+  invoke_check update CODEX_STUB_PLUGIN_TABLE="$disabled"
+  [[ "$rc" == 0 ]] && grep -qx 'plugins=' "$bl"; assert b_mkt_identity "全部停用時可接受空的啟用清單" $?
+  local header='Marketplace `m1`
+/tmp/sample directory/.agents/plugins/marketplace.json
+
+PLUGIN            STATUS         VERSION  SOURCE'
+  invoke_check update CODEX_STUB_PLUGIN_TABLE="$header
+$disabled
+other@m1    not installed    3.0.0
+beta@m2    installed, enabled    2.0.0"
+  grep -qx 'plugins=beta@m2' "$bl"; assert b_mkt_identity "只記錄啟用外掛的完整識別" $?
 }
 t_b_hooks_unparseable() {  # config 有 hooks.state 但序列化格式變（單引號鍵）→ UNPARSEABLE；沒有 baseline 可沿用時拒更新（hooks 洗白代價最高）
   setup; mkdir -p "$fake_home/.codex"
@@ -540,6 +663,47 @@ t_s_smoke_fail() {  # smoke 非零退出＋--update-baseline → 快取已刪、
     has_line 'UPDATE_BASELINE=NOT_APPLIED'; assert s_smoke_fail "[$how] 哨兵 NOT_APPLIED" $?
   done
 }
+t_smoke_cache_invalidation() {
+  local how cache_file kind before
+  for how in normal closed epipe; do
+    setup; run_check
+    cache_file="$fake_home/.claude/.codex-check-last"
+    chmod 500 "$fake_home/.claude" || exit 2
+    if [[ "$how" == normal ]]; then
+      invoke_check update CODEX_STUB_EXEC_EXIT=7
+      has_line '已將它設為過期'; assert cache_expire "回報過期，沒有誤報已刪除" $?
+    else
+      invoke_broken "$how" update CODEX_STUB_EXEC_EXIT=7
+    fi
+    chmod 700 "$fake_home/.claude" || exit 2
+    [[ "$rc" == 7 && ! -e "$bl" ]] && has_line 'UPDATE_BASELINE=NOT_APPLIED'
+    assert cache_expire "[$how] 保留 smoke 退出碼與 NOT_APPLIED" $?
+    [[ -f "$cache_file" && "$(stat -c %Y -- "$cache_file")" == 0 ]]
+    assert cache_expire "[$how] 目錄無法刪檔時讓快取過期" $?
+    invoke_check noforce CODEX_STUB_EXEC_EXIT=7
+    [[ "$rc" == 7 ]] && has_line '=== read-only smoke test ==='
+    assert cache_expire "[$how] 下次未加 -f 仍重查" $?
+  done
+  for kind in readonly symlink hardlink unrelated; do
+    setup; run_check
+    cache_file="$fake_home/.claude/.codex-check-last"
+    case "$kind" in
+      readonly) chmod 400 "$cache_file" || exit 2 ;;
+      symlink) mv "$cache_file" "$fake_home/other" && ln -s "$fake_home/other" "$cache_file" || exit 2 ;;
+      hardlink) ln "$cache_file" "$fake_home/other" || exit 2 ;;
+      unrelated) echo '使用者檔案' > "$cache_file" ;;
+    esac
+    cp "$cache_file" "$fake_home/before" || exit 2
+    before="$(stat -Lc %y -- "$cache_file")" || exit 2
+    chmod 500 "$fake_home/.claude" || exit 2
+    invoke_check update CODEX_STUB_LASTMSG=NOT_CODEX_OK
+    chmod 700 "$fake_home/.claude" || exit 2
+    [[ "$rc" == 1 ]] && has_line 'UPDATE_BASELINE=NOT_APPLIED' && has_line '殘留快取仍可能被採信'
+    assert cache_expire "[$kind] 失效失敗要保留狀態並警告" $?
+    [[ "$(stat -Lc %y -- "$cache_file")" == "$before" ]] && cmp -s "$cache_file" "$fake_home/before"
+    assert cache_expire "[$kind] 保留檔案內容與修改時間" $?
+  done
+}
 t_s_smoke_no_sentinel() {  # smoke exit 0 但沒有精確 sentinel＋--update-baseline → 快取已刪、exit 1、NOT_APPLIED
   local how
   for how in closed epipe; do
@@ -568,7 +732,7 @@ t_s_diag_after_sentinel() {  # stderr 正常時：診斷照樣印出，而且排
   has_line 'unknown arg: --no-such-flag'; assert s_diag_order "stderr 正常時未知參數診斷仍印出" $?
 }
 
-all_tests="t_happy_path t_offline_unknown t_fake_pass_rejected t_ansi_stripped t_h1_leading_warning t_h1_warning_has_version t_h1_no_version t_h5_multiline t_h5_blank_second_line t_h5_junk t_h5_prerelease_current t_h3_npm_hang t_h3_partial_stdout_discarded t_h3_print_then_fail t_h4_empty_cache_miss t_h4_oldformat_cache_miss t_h4_truncated_line_miss t_h4_future_mtime_miss t_h4_newformat_cache_hit t_h2_exact_ok t_h2_not_ok_rejected t_h2_refusal_rejected t_h2_no_flag_when_unsupported t_h4_missing_latest_field t_h4_missing_verdict_field t_h2_large_help_keeps_lastmsg t_h1_huge_banner_no_crash t_smoke_read_only t_smoke_stderr_noise_no_crash t_b_no_autocreate_then_update t_b_no_drift t_b_drift_warns_no_rewrite t_b_update_baseline t_b_empty_ambiguous_unknown t_b_query_fail_unknown_update_refused t_b_list_hang_times_out t_b_remote_list_fail_not_trusted t_b_unparseable_blocks_update t_b_corrupt_baseline t_b_flag_missing_no_cache t_b_near_flag_not_matched t_b_version_empty_no_cache_hit t_b_cache_version_mismatch_miss t_b_probe_stderr_immune t_b_boilerplate_zero_is_empty t_b_mcp_drift_and_fail t_b_mcp_all_unknown_unparseable t_b_marketplace_identity_drift t_b_hooks_unparseable t_b_hooks_carried t_b_hooks_carried_then_confirmed t_b_hooks_carry_refused t_b_flag_incompat_cache_not_trusted t_s_harness_breaks_stderr t_s_bad_arg t_s_refused t_s_no_baseline t_s_corrupt_baseline t_s_smoke_fail t_s_smoke_no_sentinel t_s_diag_after_sentinel"
+all_tests="t_happy_path t_offline_unknown t_fake_pass_rejected t_ansi_stripped t_h1_leading_warning t_h1_warning_has_version t_h1_no_version t_h5_multiline t_h5_blank_second_line t_h5_junk t_h5_prerelease_current t_h3_npm_hang t_h3_partial_stdout_discarded t_h3_print_then_fail t_h4_empty_cache_miss t_h4_oldformat_cache_miss t_h4_truncated_line_miss t_h4_future_mtime_miss t_h4_newformat_cache_hit t_h2_exact_ok t_h2_not_ok_rejected t_h2_refusal_rejected t_h2_no_flag_when_unsupported t_h4_missing_latest_field t_h4_missing_verdict_field t_h2_large_help_keeps_lastmsg t_h1_huge_banner_no_crash t_smoke_read_only t_smoke_stderr_noise_no_crash t_b_no_autocreate_then_update t_b_no_drift t_b_drift_warns_no_rewrite t_b_update_baseline t_b_baseline_write_failure t_smoke_private_dir t_smoke_cache_home t_b_empty_ambiguous_unknown t_b_query_fail_unknown_update_refused t_b_list_hang_times_out t_b_remote_list_fail_not_trusted t_b_unparseable_blocks_update t_b_corrupt_baseline t_b_flag_missing_no_cache t_b_near_flag_not_matched t_b_version_empty_no_cache_hit t_b_cache_version_mismatch_miss t_b_probe_stderr_immune t_b_boilerplate_zero_is_empty t_b_mcp_drift_and_fail t_b_mcp_all_unknown_unparseable t_b_marketplace_identity_drift t_b_hooks_unparseable t_b_hooks_carried t_b_hooks_carried_then_confirmed t_b_hooks_carry_refused t_b_flag_incompat_cache_not_trusted t_s_harness_breaks_stderr t_s_bad_arg t_s_refused t_s_no_baseline t_s_corrupt_baseline t_s_smoke_fail t_smoke_cache_invalidation t_s_smoke_no_sentinel t_s_diag_after_sentinel"
 # 清單自檢（2026-10-18，CODEX-CHECK-SH-STDERR 實作時抓到）：清單裡兩個名字黏在一起時（少一個空白），
 # 那一項只會印「command not found」、不計入 TOTAL，兩個既有測試就被靜默跳過。
 # 規則：清單裡每個名字都必須是已定義的函式，每個已定義的 t_* 函式也都必須在清單裡；不一致就停（exit 2）。

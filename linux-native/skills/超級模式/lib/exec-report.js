@@ -23,6 +23,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { spawnSync } = require('child_process');
+const { randomBytes } = require('crypto');
 
 // 上限是保底，不是日常會碰到的值：30 萬檔實測走訪，本機目錄 2 到 8 秒、雲端同步目錄 12 到 13 秒，狀態檔約 22 MB。超出的部分明說沒比對到，不當成沒變。
 // 收工後的走訪放寬：項目數是派工前的數量再加 maxItems，時限加倍。
@@ -246,11 +247,18 @@ function git(cwd, args, limits, extraEnv = {}) {
 // 列出全部再自己篩：git 的 --get-regexp 比對不到名稱含非法 UTF-8 位元組的設定，會漏列。名稱可以是空字串（filter..clean）。
 // 非法位元組讀進來會變成替代字元，用這個名稱蓋不到原本的設定，所以丟例外，不退回沒有防護的 status。
 function noFilters(cwd, limits) {
-  const r = git(cwd, ['config', '-z', '--name-only', '--list'], limits);
-  if (r.status !== 0) throw new Error('git config 失敗');
-  const keys = r.stdout.split('\0').filter((k) => /^filter\.[^]*\.(clean|process|required)$/.test(k));
-  if (keys.some((k) => k.includes('\ufffd'))) throw new Error('git 設定裡有讀不出名稱的 filter');
+  // Git 2.31 之前會忽略 GIT_CONFIG_COUNT。列名稱時附帶一個隨機鍵，確認這次的 Git 真會套用，
+  // 也避免 repo 內剛好有同名設定。驗不過就不跑 status，派工前會改用檔案清單。
   let n = Number(process.env.GIT_CONFIG_COUNT) || 0;
+  const probe = `codex.filterprobe${randomBytes(16).toString('hex')}`;
+  const r = git(cwd, ['config', '-z', '--name-only', '--list'], limits, {
+    GIT_CONFIG_COUNT: String(n + 1), [`GIT_CONFIG_KEY_${n}`]: probe, [`GIT_CONFIG_VALUE_${n}`]: '1',
+  });
+  if (r.status !== 0) throw new Error('git config 失敗');
+  const names = r.stdout.split('\0');
+  if (!names.includes(probe)) throw new Error('git 不支援 GIT_CONFIG_COUNT，無法停用 filter');
+  const keys = names.filter((k) => /^filter\.[^]*\.(clean|process|required)$/.test(k));
+  if (keys.some((k) => k.includes('\ufffd'))) throw new Error('git 設定裡有讀不出名稱的 filter');
   const env = {};
   for (const k of new Set(keys)) {
     env[`GIT_CONFIG_KEY_${n}`] = k;
@@ -451,8 +459,11 @@ function writeReport(phase, file, stamp, body) {
   if (head && head[0] !== REPORT_MARK) throw new Error('已有同名檔，而且不是派工報告，不覆寫');
   if (phase === 'end' && head && head[1] !== `run: ${stamp}`) throw new Error('報告已換成另一次派工的（兩次派工共用同一個 -o？），不覆寫');
   const tmp = `${file}.tmp-${process.pid}`;
+  // 專屬建立成功後才接手清理。若撞到別次派工留下的檔，原樣保留。
+  const fd = fs.openSync(tmp, 'wx', 0o600);
   try {
-    fs.writeFileSync(tmp, `${REPORT_MARK}\nrun: ${stamp}\n${body}`, { flag: 'wx', mode: 0o600 });
+    try { fs.writeFileSync(fd, `${REPORT_MARK}\nrun: ${stamp}\n${body}`); }
+    finally { fs.closeSync(fd); }
     fs.renameSync(tmp, file);
   } catch (e) { try { fs.unlinkSync(tmp); } catch { /* 暫存檔本來就不在 */ } throw e; }
 }

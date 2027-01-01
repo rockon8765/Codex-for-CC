@@ -20,6 +20,7 @@ case "$1" in
     if [ -n "${CODEX_STUB_LIST_HANG:-}" ]; then printf 'half@m1    enabled\n'; sleep "$CODEX_STUB_LIST_HANG"; exit 0; fi
     if [ -n "${CODEX_STUB_LIST_BOILERPLATE:-}" ]; then echo "No marketplace plugins found."; exit 0; fi
     if [ -n "${CODEX_STUB_PLUGINS_GARBAGE:-}" ]; then echo "weird new plugin format v2"; exit 0; fi
+    if [ -n "${CODEX_STUB_PLUGIN_TABLE:-}" ]; then printf '%s\n' "$CODEX_STUB_PLUGIN_TABLE"; exit 0; fi
     # CODEX_STUB_REMOTE_FAIL=1：遠端目錄抓不到；真 codex 仍 exit 0，stdout 只剩本機外掛（2026-12-23 Windows 斷網實測）
     [ -n "${CODEX_STUB_REMOTE_FAIL:-}" ] && echo "Warning: failed to list remote marketplace plugins: boom" >&2
     [ -n "${CODEX_STUB_PLUGINS:-}" ] || exit 0
@@ -32,6 +33,7 @@ case "$1" in
     [ -n "${CODEX_STUB_LIST_STDERR:-}" ] && echo "mcp list stderr noise" >&2
     [ "${CODEX_STUB_CAP_FAIL:-}" = "mcp" ] && exit 1
     if [ -n "${CODEX_STUB_LIST_BOILERPLATE:-}" ]; then echo "No MCP servers configured yet. Try codex mcp add my-tool."; exit 0; fi
+    if [ -n "${CODEX_STUB_MCP_TABLE:-}" ]; then printf '%s\n' "$CODEX_STUB_MCP_TABLE"; exit 0; fi
     [ -n "${CODEX_STUB_MCP:-}" ] || exit 0
     printf '%s\n' "$CODEX_STUB_MCP" | tr ',' '\n' | while IFS= read -r m; do
       printf '%s    %s\n' "${m%%:*}" "${m#*:}"
@@ -66,10 +68,12 @@ case "$1" in
       exit 0
     fi
     # shift-based 掃 argv：抓 -o/--output-last-message（含缺值防護）
-    lastmsg_file=""
+    lastmsg_file=""; smoke_dir=""; root_markers=""
     shift
     while [ $# -gt 0 ]; do
       case "$1" in
+        -C) smoke_dir="$2"; shift ;;
+        -c) root_markers="$2"; shift ;;
         -o|--output-last-message)
           [ $# -ge 2 ] || { echo "error: missing value for $1" >&2; exit 2; }
           [ "$supports" = "1" ] || { echo "error: unexpected argument '$1'" >&2; exit 2; }
@@ -77,6 +81,13 @@ case "$1" in
       esac
       shift
     done
+    if [ -n "${CODEX_STUB_SMOKE_DIR:-}" ]; then
+      # 確認工作目錄、權限與指示根是在 Codex 執行時生效，並留路徑供父程序驗證清理。
+      [[ -d "$smoke_dir" && "$(stat -c %a -- "$smoke_dir")" == 700 &&
+         -f "$smoke_dir/.codex-project-root" && "$root_markers" == 'project_root_markers=[".codex-project-root"]' &&
+         ( -z "$lastmsg_file" || "$lastmsg_file" == "$smoke_dir/"* ) ]] || exit 93
+      printf '%s\n' "$smoke_dir" > "$CODEX_STUB_SMOKE_DIR" || exit 94
+    fi
     if [ -n "$lastmsg_file" ] && [ -n "${CODEX_STUB_LASTMSG:-}" ]; then
       printf '%s\n' "$CODEX_STUB_LASTMSG" > "$lastmsg_file"
     fi

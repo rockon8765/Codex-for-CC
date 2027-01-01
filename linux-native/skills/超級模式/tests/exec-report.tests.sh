@@ -720,6 +720,23 @@ GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.excludesFile GIT_CONFIG_VALUE_0="$root/
 line  "S16 使用者環境的 GIT_CONFIG_* 不被蓋掉"     "$OUT" "  新增  bar.txt"
 hasnt "S17 它設的忽略清單仍有效"                "$OUT" "foo.txt"
 
+# 模擬不認識 GIT_CONFIG_COUNT 的舊 Git，確認在執行 status 之前已改走檔案清單。
+mkdir "$root/old-git"
+cat > "$root/old-git/git" <<'OLDGIT'
+#!/usr/bin/env bash
+unset GIT_CONFIG_COUNT
+for arg in "$@"; do
+  if [[ $arg == status ]]; then echo status >> "$XR_ROOT/git-status-trace"; fi
+done
+exec "$REAL_GIT" "$@"
+OLDGIT
+chmod +x "$root/old-git/git"
+WORKER='echo test > fallback.txt'
+REAL_GIT="$(command -v git)" RUN_PATH="$root/old-git:$PATH" run "$B" -q
+chk   "S17a 舊 Git 不呼叫 status"              "$RC $(test -f "$root/git-status-trace" && echo called || echo safe)" "0 safe"
+has   "S17b 舊 Git 改用檔案清單"                "$OUT" "檔案變動（git 用不了，檔案清單派工前後比對）"
+line  "S17c 回退後仍報告新增檔"                 "$OUT" "  新增  fallback.txt"
+
 # filter 名稱不是合法的 UTF-8：蓋不到原本的設定，所以整個不跑 git status，不能當成已經停用。
 newrepo badname; echo s > "$B/s.txt"; g add -A; g commit -m s
 WORKER='printf "[filter \"e\377l\"]\n\tclean = \"touch \\\\\"%s/pwned\\\\\"; cat\"\n" "$XR_ROOT" >> .git/config; printf "* filter=e\377l\n" > .gitattributes; echo S > s.txt; touch -t 202001010000 s.txt'
@@ -841,7 +858,7 @@ has   "C15 說明原因"                       "$OUT" "無基準（-d 不存在�
 # Linux 套件管理器常把 node 安裝到 /usr/bin。用只有必要指令的 PATH，順便驗沒有 uuidgen 時也能派工。
 no_node="$root/no-node"
 mkdir "$no_node" || exit 2
-for c in bash cat cp date dirname env grep mkdir mktemp od perl rm tee tr; do
+for c in bash cat chmod cp date dirname env grep mkdir mktemp od perl rm stat tee tr; do
   ln -s "$(command -v "$c")" "$no_node/$c" || exit 3
 done
 RUN_PATH="$no_node" run "$root/plain" -q
@@ -959,7 +976,7 @@ STAMP="$(sed -n 's/.*codex_exec_\(.*\)_last\.txt$/\1/p' "$root/lastpath")"
 line  "G1 開始就寫，標記在第一行"              "$(head -n 1 <<< "$AT")" "CODEX_EXEC_REPORT_V1"
 line  "G2 帶本次識別碼"                      "$AT" "run: $STAMP"
 has   "G3 開始時不說成功也不說失敗"             "$AT" "狀態：尚未收尾（可能仍在執行，也可能已中斷）"
-has   "G4 給出查程序的指令"                   "$AT" "pgrep -af codex_exec_${STAMP}_last.txt"
+has   "G4 給出查程序的指令"                   "$AT" "pgrep -af '[c]odex_exec_${STAMP}_last[.]txt'"
 line  "G5 收尾換成本次結果"                   "$REP" "run: $STAMP"
 has   "G6 收尾狀態"                         "$REP" "狀態：已收尾（本腳本退出碼 0）"
 line  "G7 含檔案變動"                       "$REP" "  新增  made.txt"
@@ -1008,6 +1025,16 @@ run "$P" -q
 chk   "G22 沒帶 -o ⇒ 逐字稿目錄不多檔"          "$(ls "$logs" | sed -E 's/[0-9]{8}_[0-9]{6}_[0-9a-f]{6}/TS/' | LC_ALL=C sort | tr '\n' ' ')" "codex_exec_TS.txt codex_exec_TS_last.txt "
 hasnt "G23 沒帶 -o ⇒ 不提報告"               "$OUT" "report: "
 
+node - "$(dirname "$SUT")/../lib/exec-report.js" "$root/collision" <<'NODE'
+const fs = require('fs');
+const { writeReport } = require(process.argv[2]);
+const file = process.argv[3], tmp = file + '.tmp-' + process.pid;
+fs.writeFileSync(tmp, 'existing');
+require('assert').throws(() => writeReport('start', file, 'stamp', 'body'), { code: 'EEXIST' });
+require('assert').strictEqual(fs.readFileSync(tmp, 'utf8'), 'existing');
+NODE
+chk "G24 暫存檔名稱碰撞，保留原檔" "$?" 0
+
 echo "§F 派工狀態與強殺"
 WORKER='sleep 1.1; echo 1 > during.txt'   # 避免檔案時間只有秒精度時，剛好與 started 相等
 run "$P" -q --single-agent -o "$O"
@@ -1033,21 +1060,28 @@ LEAF="$(basename "$(cat "$root/lastpath")")"
 if ! [[ $LEAF =~ ^codex_exec_[0-9]{8}_[0-9]{6}_[0-9a-f]{6}_last\.txt$ ]]; then echo "取不到本次的 _last.txt 檔名：${LEAF}" >&2; exit 2; fi
 stub_pid="$(cat "$root/hung-pid")"
 [[ $stub_pid =~ ^[1-9][0-9]+$ ]] || exit 2
-stub_command() { pgrep -af "$LEAF" | grep "^$stub_pid "; }
-has   "F12 執行中用 pgrep 查得到"              "$(stub_command)" "$(cat "$root/lastpath")"
+pattern="[c]${LEAF#c}"
+pattern="${pattern%.txt}[.]txt"
+stub_command() { bash -c "pgrep -af '$pattern'; true"; }
+chk   "F12 執行中只找到 stub"                 "$(stub_command)" "$stub_pid $(cat "$root/lastpath") 40"
 { kill -9 "$WPID"; wait "$WPID"; } 2>/dev/null
 LOG="$(cat "$logs"/codex_exec_*[0-9a-f].txt)"
 has   "F13 腳本被強殺後逐字稿仍有基準"           "$LOG" "===== BASELINE ====="
 hasnt "F14 沒有 STDERR 段"                  "$LOG" "===== STDERR ====="
 has   "F15 報告停在尚未收尾"                   "$(cat "$R")" "狀態：尚未收尾"
-has   "F16 只殺腳本，codex 還在跑"             "$(stub_command)" "$(cat "$root/lastpath")"
+chk   "F16 只殺腳本，codex 還在跑"             "$(stub_command)" "$stub_pid $(cat "$root/lastpath") 40"
 STATE="$(sed -n 's/^mode: .* ; state: \(.*\)$/\1/p' <<< "$LOG")"
 RECOVER="$(HOME="$root/home" node "$(dirname "$SUT")/../lib/exec-report.js" after "$STATE" /dev/null 2>&1)"
 line  "F17 用留下的基準補做比對：新增"            "$RECOVER" "  新增  killed.txt"
 line  "F18 也看得到刪除"                      "$RECOVER" "  刪除  during.txt"
-if pgrep -f "$LEAF" | grep -qxF "$stub_pid"; then kill "$stub_pid" 2>/dev/null; fi
+if pgrep -f "$pattern" | grep -qxF "$stub_pid"; then kill "$stub_pid" 2>/dev/null; fi
+for ((i=0; i<50; ++i)); do
+  if ! pgrep -f "$pattern" | grep -qxF "$stub_pid"; then break; fi
+  sleep 0.05
+done
+chk "F19 stub 結束後也查不到包裝查詢的 shell" "$(stub_command)" ""
 
-EXPECTED_CHECKS=391   # 含 Linux 的 C13b2 符號連結對照
+EXPECTED_CHECKS=396
 total=$((pass+fail))
 if [ "$total" -ne "$EXPECTED_CHECKS" ]; then no "案數守衛" "實跑 ${total}，預期 ${EXPECTED_CHECKS}"; fi
 echo "exec-report.tests: pass=${pass} fail=${fail}"

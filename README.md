@@ -133,12 +133,13 @@ hook 也會自癒：超過 8 小時的旗標會被視為殘留並自動移除。
 
 ## 安裝
 
-**安裝流程的唯一真相是 [`docs/AI-INSTALL.md`](docs/AI-INSTALL.md)。** 把 repo 交給你的 AI 助手，說「照 `docs/AI-INSTALL.md` 安裝」即可：Claude Code 會自動讀根目錄 [`CLAUDE.md`](CLAUDE.md)、Codex 會自動讀 [`AGENTS.md`](AGENTS.md)，兩者都被導到同一份指引。手動安裝也照它做，**不要只把檔案複製過去**——它的順序是先驗證 repo 版本、備份既有安裝、安裝、驗證 live，失敗就回滾。
+**GNU/Linux 移植版僅支援手動部署**，請依 [`linux-native/README.md`](linux-native/README.md#設定與驗收) 操作。`docs/AI-INSTALL.md` 偵測到 Linux 時會停止，該文件的 hook 註冊判定表僅供查閱。
+
+**Windows 與 macOS** 的 AI 安裝和手動安裝都依 [`docs/AI-INSTALL.md`](docs/AI-INSTALL.md) 進行。把 repo 交給 AI 助手，說「照 `docs/AI-INSTALL.md` 安裝」即可。Claude Code 會讀根目錄 [`CLAUDE.md`](CLAUDE.md)，Codex 會讀 [`AGENTS.md`](AGENTS.md)。依序驗證 repo 版本、備份既有安裝、安裝、驗證安裝副本，失敗就回滾。
 
 開始前要知道：
 
 - **Windows 必須先裝 Git for Windows**，並通過 AI-INSTALL 步驟 0a 的檢查（輸出恰好一行 `GIT_BASH_OK`）。原因見「環境假設」。
-- **AI-INSTALL 偵測到 Linux 就會停止**。獨立移植版的測試與設定說明見 [`linux-native/README.md`](linux-native/README.md)。
 - **hook 一律註冊在 `~/.claude/settings.json`**，不要用 `settings.local.json`——家目錄那份不是 user scope，只有從家目錄啟動 Claude Code 時才生效（[`docs/verify-settings-scope.md`](docs/verify-settings-scope.md)）。**2026-07-28 以前在 macOS／Linux 照舊指引裝過的人**，gate 可能從來沒被叫用過，先看 [`docs/MIGRATION-hook-settings-target.md`](docs/MIGRATION-hook-settings-target.md)。
 - **註冊 hook 那一步不是冪等的**：照字面重做會在 `settings.json` 多一筆重複的 gate。動手前先跑唯讀的 `node tools/probe-gate-registration.js`，照它的判定走（AI-INSTALL 步驟 2）。
 - **「Codex 討論夥伴」規則是建議的最後一步**（AI-INSTALL 步驟 5）：會改你的 `~/.claude/CLAUDE.md`，要先經你同意；前提是 Codex CLI 已登入可用（步驟 4 的 `codex-check`）。
